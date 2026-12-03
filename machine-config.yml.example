@@ -309,6 +309,10 @@ scripts:
       #   HERMES_LLM_API_KEY: ''   # only if the endpoint requires one
       HERMES_LLM_BASE_URL: ''
       HERMES_LLM_MODEL: ''
+      # Computer Use on Hermes' Bot Desktop (headless Xfce screen, watched in
+      # Hermes Desktop via HERMES_SERVE): pinned cua-driver, Bot Desktop
+      # packages and config. A new VM then defaults to 8 GiB RAM / 4 vCPU.
+      HERMES_COMPUTER_USE: 'false'
     args: []
   setup-opencode:
     enabled: false
