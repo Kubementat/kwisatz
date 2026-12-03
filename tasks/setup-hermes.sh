@@ -19,6 +19,8 @@
 #     4. Installs Hermes Agent at a pinned commit inside the guest
 #     5. Starts the gateway service and, opt-in, the
 #        `hermes serve` backend for Hermes Desktop / the dashboard
+#     6. Opt-in: Computer Use — the pinned cua-driver plus Hermes' Bot Desktop
+#        (headless Xfce screen, viewable from Hermes Desktop)
 #
 #   Design and background: docs/plans/hermes-vm-refactor.md,
 #   docs/research/hermes-agent-vm-install.md. Moving an existing Docker-based
@@ -27,8 +29,10 @@
 #
 # Environment Variables (all optional unless noted):
 #   HERMES_VM_NAME           - VM name (default: hermes)
-#   HERMES_VM_RAM            - Guest RAM in GiB, used at create only (default: 4)
-#   HERMES_VM_VCPU           - vCPU count, used at create only (default: 2)
+#   HERMES_VM_RAM            - Guest RAM in GiB, used at create only
+#                              (default: 4; 8 with HERMES_COMPUTER_USE=true)
+#   HERMES_VM_VCPU           - vCPU count, used at create only
+#                              (default: 2; 4 with HERMES_COMPUTER_USE=true)
 #   HERMES_VM_DISK           - Disk size in GiB, used at create only (default: 50)
 #   HERMES_VM_IP             - Static address on the libvirt 'default' network
 #                              (default: address .50 on that network)
@@ -46,6 +50,12 @@
 #   HERMES_LLM_MODEL         - Model id for that endpoint (required with BASE_URL)
 #   HERMES_LLM_API_KEY       - Optional API key (written into the guest's
 #                              ~/.hermes/.env only if absent, never rotated)
+#   HERMES_COMPUTER_USE      - "true" to install and verify Computer Use: Bot
+#                              Desktop packages, the pinned cua-driver, config
+#                              (default: false; false removes nothing)
+#   HERMES_CUA_DRIVER_VERSION - cua-driver release x.y.z (default: pinned)
+#   HERMES_CUA_DRIVER_COMMIT - trycua/cua commit whose installer scripts are
+#                              used (default: pinned, the tag's commit)
 #   WAIT_TIMEOUT             - Max seconds for each bounded wait (default: 180)
 #
 # Options:
@@ -74,6 +84,15 @@ source "${LIB_PATH}" || {
 # =============================================================================
 
 HERMES_VM_NAME="${HERMES_VM_NAME:-hermes}"
+# Computer Use (opt-in): the Bot Desktop (Xvnc + Xfce) and its browser run in
+# the guest, so a new VM gets a larger default size unless one is set.
+HERMES_COMPUTER_USE="${HERMES_COMPUTER_USE:-false}"
+HERMES_CU_MIN_RAM=8
+HERMES_CU_MIN_VCPU=4
+if [[ "${HERMES_COMPUTER_USE}" == "true" ]]; then
+  HERMES_VM_RAM="${HERMES_VM_RAM:-${HERMES_CU_MIN_RAM}}"
+  HERMES_VM_VCPU="${HERMES_VM_VCPU:-${HERMES_CU_MIN_VCPU}}"
+fi
 HERMES_VM_RAM="${HERMES_VM_RAM:-4}"
 HERMES_VM_VCPU="${HERMES_VM_VCPU:-2}"
 HERMES_VM_DISK="${HERMES_VM_DISK:-50}"
@@ -81,8 +100,13 @@ HERMES_VM_DISK="${HERMES_VM_DISK:-50}"
 HERMES_VM_IP="${HERMES_VM_IP:-}"
 # Pinned on purpose: the official installer follows the moving `main` branch
 # unless a commit is given. The default is the commit of the release tag pinned
-# in versions.yml (key hermes, field digest), kept current by Renovate.
-HERMES_COMMIT="${HERMES_COMMIT:-$(kw_pin hermes digest)}"
+# in versions.yml (key hermes, field digest), kept current by Renovate. Read
+# after argument parsing (below), so --help works without PyYAML.
+HERMES_COMMIT="${HERMES_COMMIT:-}"
+# cua-driver for HERMES_COMPUTER_USE — pinned in versions.yml (key cua-driver),
+# read after argument parsing and only when Computer Use is on.
+HERMES_CUA_DRIVER_VERSION="${HERMES_CUA_DRIVER_VERSION:-}"
+HERMES_CUA_DRIVER_COMMIT="${HERMES_CUA_DRIVER_COMMIT:-}"
 HERMES_HOST_DIRECTORY="${HERMES_HOST_DIRECTORY:-/srv/hermes}"
 HERMES_ALLOWED_ENDPOINTS="${HERMES_ALLOWED_ENDPOINTS:-}"
 HERMES_SERVE="${HERMES_SERVE:-false}"
@@ -136,13 +160,15 @@ ${BOLD}Options:${RESET}
 
 ${BOLD}Environment variables${RESET} (all optional unless noted):
   HERMES_VM_NAME            VM name (default: hermes)
-  HERMES_VM_RAM             Guest RAM in GiB (default: 4)   — applied at create only
-  HERMES_VM_VCPU            vCPU count (default: 2)         — applied at create only
+  HERMES_VM_RAM             Guest RAM in GiB (default: 4; ${HERMES_CU_MIN_RAM} with
+                            HERMES_COMPUTER_USE=true)       — applied at create only
+  HERMES_VM_VCPU            vCPU count (default: 2; ${HERMES_CU_MIN_VCPU} with
+                            HERMES_COMPUTER_USE=true)       — applied at create only
   HERMES_VM_DISK            Disk size in GiB (default: 50)  — applied at create only
   HERMES_VM_IP              Static address of the VM on the libvirt 'default'
                             network (default: address .50 on that network)
   HERMES_COMMIT             hermes-agent commit to install (default:
-                            commit of tag $(kw_version hermes) — pinned;
+                            commit of tag $(kw_version hermes 2>/dev/null || echo "'hermes' in versions.yml") — pinned;
                             override with a full 40-char SHA that is on main)
   HERMES_HOST_DIRECTORY     Host directory shared with the VM (default: /srv/hermes)
                               <dir>/workspace -> /workspace   in the guest
@@ -180,6 +206,19 @@ ${BOLD}Environment variables${RESET} (all optional unless noted):
   HERMES_LLM_API_KEY        API key for the endpoint (optional). Stored only in
                             the guest's ~/.hermes/.env (mode 600) and only if
                             not already present — re-runs never rotate it.
+  HERMES_COMPUTER_USE       Set to "true" for Computer Use on Hermes' Bot Desktop
+                            (default: false). Every run converges: the Bot
+                            Desktop apt packages (TigerVNC, Xfce core,
+                            at-spi2-core), the pinned cua-driver, a browser,
+                            the config (bot_desktop.auto_start=true,
+                            updates.refresh_cua_driver=false, toolset
+                            computer_use on platform cli), then starts the
+                            screen once to verify it. View the screen in Hermes
+                            Desktop → Bots → <bot> → Screen (needs HERMES_SERVE).
+  HERMES_CUA_DRIVER_VERSION cua-driver release (default: $(kw_version cua-driver 2>/dev/null || echo "'cua-driver' in versions.yml")
+                            — pinned to the release the Hermes pin expects)
+  HERMES_CUA_DRIVER_COMMIT  trycua/cua commit whose installer scripts are run
+                            (default: the commit of that tag, from versions.yml)
   TRAEFIK_HOME              Traefik config directory (default: /opt/traefik)
   PROXY_NETWORK             Traefik's Docker network (default: proxy)
   WAIT_TIMEOUT              Max seconds for each bounded wait: VM shutdown, SSH,
@@ -197,10 +236,13 @@ ${BOLD}Re-run policy${RESET} (converge by default): an existing VM is never dest
 re-created. Re-running re-applies the DHCP reservation, the network filter and
 firewall rules, the pinned Hermes commit and the services, then verifies them.
 Not converged on an existing VM: RAM/vCPU/disk size and the two host shares
-(fixed at create time), ufw rules of endpoints removed from the allowlist (the
+(fixed at create time; Computer Use warns when the VM is smaller than
+${HERMES_CU_MIN_RAM} GiB / ${HERMES_CU_MIN_VCPU} vCPU), ufw rules of endpoints removed from the allowlist (the
 network filter already blocks them; delete with 'sudo ufw status numbered' /
-'sudo ufw delete <n>'), and a previously enabled HERMES_SERVE (disable
-commands are printed).
+'sudo ufw delete <n>'), a previously enabled HERMES_SERVE (disable
+commands are printed), and a previously enabled HERMES_COMPUTER_USE: false
+removes nothing (packages, cua-driver and config stay; Hermes keeps offering
+computer_use while a cua-driver binary exists).
 
 ${BOLD}Migration${RESET} from the former Docker-based setup: see
 docs/hermes-docker-to-vm-migration.md (manual, one-off).
@@ -219,6 +261,15 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+# Version pins (versions.yml) — read only now, so --help needs no PyYAML.
+[[ -n "${HERMES_COMMIT}" ]] || HERMES_COMMIT="$(kw_pin hermes digest)"
+if [[ "${HERMES_COMPUTER_USE}" == "true" ]]; then
+  [[ -n "${HERMES_CUA_DRIVER_VERSION}" ]] || HERMES_CUA_DRIVER_VERSION="$(kw_version cua-driver)"
+  [[ -n "${HERMES_CUA_DRIVER_COMMIT}" ]] || HERMES_CUA_DRIVER_COMMIT="$(kw_pin cua-driver digest)"
+  # versions.yml carries the full release tag; the installer wants x.y.z.
+  HERMES_CUA_DRIVER_VERSION="${HERMES_CUA_DRIVER_VERSION#cua-driver-rs-v}"
+fi
 
 # =============================================================================
 # Input validation
@@ -258,6 +309,14 @@ if [[ -n "${HERMES_LLM_BASE_URL}" ]]; then
 fi
 [[ -z "${HERMES_LLM_MODEL}" || "${HERMES_LLM_MODEL}" =~ ^[A-Za-z0-9][A-Za-z0-9"\ "*:.+/-]*$ ]] \
   || error "HERMES_LLM_MODEL contains unsupported characters"
+[[ "${HERMES_COMPUTER_USE}" =~ ^(true|false)$ ]] \
+  || error "HERMES_COMPUTER_USE must be 'true' or 'false' (got '${HERMES_COMPUTER_USE}')"
+if [[ "${HERMES_COMPUTER_USE}" == "true" ]]; then
+  [[ "${HERMES_CUA_DRIVER_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || error "HERMES_CUA_DRIVER_VERSION must be a release x.y.z (got '${HERMES_CUA_DRIVER_VERSION}')"
+  [[ "${HERMES_CUA_DRIVER_COMMIT}" =~ ^[0-9a-f]{40}$ ]] \
+    || error "HERMES_CUA_DRIVER_COMMIT must be a full 40-character commit SHA (got '${HERMES_CUA_DRIVER_COMMIT}')"
+fi
 
 # =============================================================================
 # Helpers
@@ -447,6 +506,16 @@ if [[ -z "$(vm_json)" ]]; then
   success "VM created"
 else
   info "VM already exists — keeping it (RAM/vCPU/disk and host shares are not changed)"
+  if [[ "${HERMES_COMPUTER_USE}" == "true" ]]; then
+    # Size is fixed at create time: warn only, never resize or re-create.
+    _dominfo="$(virsh dominfo "${HERMES_VM_NAME}" 2>/dev/null || true)"
+    _mem_kib="$(awk '/^Max memory:/ {print $3}' <<<"${_dominfo}")"
+    _vcpus="$(awk '/^CPU\(s\):/ {print $2}' <<<"${_dominfo}")"
+    if [[ "${_mem_kib}" =~ ^[0-9]+$ && "${_vcpus}" =~ ^[0-9]+$ ]] \
+      && (( _mem_kib < HERMES_CU_MIN_RAM * 1024 * 1024 || _vcpus < HERMES_CU_MIN_VCPU )); then
+      warn "The VM has $(( _mem_kib / 1024 / 1024 )) GiB RAM / ${_vcpus} vCPU; Computer Use (Bot Desktop + browser) wants at least ${HERMES_CU_MIN_RAM} GiB / ${HERMES_CU_MIN_VCPU} vCPU. Resize it by hand: virsh shutdown ${HERMES_VM_NAME}; virsh setmaxmem ${HERMES_VM_NAME} ${HERMES_CU_MIN_RAM}G --config; virsh setmem ${HERMES_VM_NAME} ${HERMES_CU_MIN_RAM}G --config; virsh setvcpus ${HERMES_VM_NAME} ${HERMES_CU_MIN_VCPU} --config --maximum; virsh setvcpus ${HERMES_VM_NAME} ${HERMES_CU_MIN_VCPU} --config; then re-run this script"
+    fi
+  fi
 fi
 
 HERMES_VM_MAC="$(vm_json | jq -r '.mac // empty')"
@@ -607,7 +676,11 @@ _llm_env=""
 if [[ -n "${HERMES_LLM_BASE_URL}" ]]; then
   _llm_env="HERMES_LLM_BASE_URL=$(printf '%q' "${HERMES_LLM_BASE_URL}") HERMES_LLM_MODEL=$(printf '%q' "${HERMES_LLM_MODEL}") HERMES_LLM_API_KEY=$(printf '%q' "${HERMES_LLM_API_KEY}") "
 fi
-vm_ssh "HERMES_COMMIT='${HERMES_COMMIT}' HERMES_SERVE='${HERMES_SERVE}' HERMES_SERVE_PORT='${HERMES_SERVE_PORT}' WAIT_TIMEOUT='${WAIT_TIMEOUT}' ${_llm_env}bash ${GUEST_PROVISION_DIR}/provision-guest.sh" 2>&1 \
+_cu_env="HERMES_COMPUTER_USE='${HERMES_COMPUTER_USE}' "
+if [[ "${HERMES_COMPUTER_USE}" == "true" ]]; then
+  _cu_env+="HERMES_CUA_DRIVER_VERSION='${HERMES_CUA_DRIVER_VERSION}' HERMES_CUA_DRIVER_COMMIT='${HERMES_CUA_DRIVER_COMMIT}' "
+fi
+vm_ssh "HERMES_COMMIT='${HERMES_COMMIT}' HERMES_SERVE='${HERMES_SERVE}' HERMES_SERVE_PORT='${HERMES_SERVE_PORT}' WAIT_TIMEOUT='${WAIT_TIMEOUT}' ${_cu_env}${_llm_env}bash ${GUEST_PROVISION_DIR}/provision-guest.sh" 2>&1 \
   || error "Guest provisioning failed — see the output above"
 success "Hermes Agent installed in the guest"
 
@@ -684,6 +757,10 @@ echo -e "  ${BOLD}Backups${RESET}            ${HOST_BACKUP_DIR}  (guest: /mnt/ba
 echo -e "  ${BOLD}Allowed endpoints${RESET}  ${HERMES_ALLOWED_ENDPOINTS:-none (internet only)}"
 if [[ -n "${HERMES_LLM_BASE_URL}" ]]; then
   echo -e "  ${BOLD}Local LLM${RESET}           ${HERMES_LLM_BASE_URL}  (model: ${HERMES_LLM_MODEL})"
+fi
+if [[ "${HERMES_COMPUTER_USE}" == "true" ]]; then
+  echo -e "  ${BOLD}Computer Use${RESET}       cua-driver ${HERMES_CUA_DRIVER_VERSION}, Bot Desktop starts on first use"
+  echo "                     View: Hermes Desktop → Bots → <bot> → Screen (needs HERMES_SERVE)"
 fi
 if [[ "${HERMES_SERVE}" == "true" ]]; then
   echo -e "  ${BOLD}Remote gateway${RESET}     http://<this-host>:${HERMES_SERVE_PORT}  (from ${HERMES_SERVE_ALLOW_FROM})"

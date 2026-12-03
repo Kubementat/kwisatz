@@ -32,11 +32,24 @@ agentsview:
   version: "v0.48.0"
 
 hermes:
-  # release v0.21.5; the script installs the commit, Renovate compares tags
+  # release v0.21.5; the script installs the commit, Renovate compares tags.
+  # Bump cua-driver with it (the driver release this Hermes commit expects).
   datasource: github-tags
   package: NousResearch/hermes-agent
   version: "v2026.9.24"
   digest: "f97608f178d1ffeca59860195ab7da295f7c8e5f"
+
+cua-driver:
+  # setup-hermes HERMES_COMPUTER_USE. Follows the hermes pin, never bumped alone
+  # (renovate.json: dashboard approval): 0.28.2 is the release Hermes v2026.9.24
+  # was built and tested against. The guest runs the installer scripts of the
+  # tag commit (digest). github-tags: every cua-driver-rs release is flagged as
+  # a prerelease, which the releases datasource ignores (see llama-cpp).
+  datasource: github-tags
+  package: trycua/cua
+  version: "cua-driver-rs-v0.28.2"
+  digest: "fc188250b4ca8549b8e61f937fdb1fb560770e86"
+  versioning: "regex:^cua-driver-rs-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
 
 openwebui:
   datasource: docker
