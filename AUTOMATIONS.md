@@ -473,6 +473,18 @@ Deploys a private, self-hosted **Matrix** team chat behind the shared Traefik pr
 - Converges on re-run (toggles, domains, image bumps); changed config files restart only their service; `/_synapse/admin` is never public (`MATRIX_ADMIN_ALLOW_CIDRS`)
 - Backup integration: `--services matrix` dumps both databases (`synapse`, `mas`) and archives the server identity (`.env`, signing key, secrets) as `matrix-<ts>.identity.tar`; `restore-db` re-creates both databases with C collation
 
+#### `setup-zulip.sh`
+Deploys **Zulip** team chat as the official multi-container Docker stack (`zulip` + `zulip-postgresql` + RabbitMQ + Redis + memcached, images pinned in `versions.yml`, compose rendered from `templates/zulip/`, bind mounts under `/srv/zulip`). Operator guide: [README_ZULIP.md](README_ZULIP.md); plan: [docs/plans/zulip-setup-plan.md](docs/plans/zulip-setup-plan.md).
+
+**Features:**
+- `EXTERNAL_HOST` semantics: `ZULIP_DOMAIN` / `ZULIP_EXTERNAL_HOST` must equal the Host header the browser sends (port included off :443) — Zulip answers HTTP 400 otherwise. Derived automatically from the mode
+- Direct mode (default): plain HTTP published on `ZULIP_HTTP_BIND:ZULIP_HTTP_PORT` (default `127.0.0.1:8473`, UFW rule only for a non-loopback bind); no SMTP/25 published (opt via env)
+- Traefik opt-in (`ZULIP_TRAEFIK=true` + `ZULIP_DOMAIN`): container stays plain HTTP with `TRUST_GATEWAY_IP=True`, forgejo-style router labels, nothing published
+- Secrets (Zulip `SECRET_KEY`, postgres/rabbitmq/redis/memcached passwords) generated once into `/srv/zulip/.env` (mode 600), never rotated; the Zulip entrypoint reads them as mode-600 `zulip__*` files under `secrets/` (mounted at `/run/secrets`)
+- Converges on re-run: compose re-rendered + `up -d`, stored secrets reused, migrations run in-place; `--interactive` offers tear-down. Health gate 600 s (image start-period is 300 s) plus `/health` polls inside the container and, in direct mode, an any-response poll of the published port (a fresh install answers 40x/5xx until the realm exists; only silence fails, a 400 warns about `EXTERNAL_HOST`)
+- First boot (empty postgres datadir) runs `manage.py generate_realm_creation_link` and prints the one-time organisation-creation link; later re-runs print the regeneration command
+- Backup integration: `--services zulip` dumps the database with the documented `app:backup` (`pg_dump -Fc` written under `/srv/zulip/data/backups`, newest dump from this run copied to the staging dir) and archives `.env` + `secrets/` as `zulip-<ts>.identity.tar`; `restore-db` stages the dump into the container and runs `app:restore` (DESTRUCTIVE)
+
 ### CI/CD
 
 #### `setup-concourse.sh`
@@ -679,7 +691,7 @@ sudo /usr/local/bin/borg-backup-mybox list
 sudo /usr/local/bin/borg-backup-mybox restore mybox-2026-09-13T04:29:18 --dest /tmp/restore
 ```
 
-> **Notes:** Supported `--services` (dump dispatcher in `lib/docker-backup.sh`): `forgejo, planka, kestra, nextcloud, n8n, concourse, openwebui, omnigent, matrix`. Services whose raw data must never be copied mid-write can be quiesced around the whole run with `--stop-services` (short `docker compose stop`/`up -d` window). With `nextcloud` in `--services` the backup user is added to the group owning `<NEXTCLOUD_HOME>/data` (`www-data`) — otherwise the 0770 data dir and `config.php` are unreadable and borg silently skips all user files. The staging dir (`/var/backup-staging` default) must not be inside `--paths`. Local-disk mode protects against software corruption / accidental deletion but **not** disk failure — mount a separate drive for that. `--no-self-backup` / `--no-initial` on the server script opt out of the automatic self-backup. Installs that customized a service's `CONTAINER_NAME` must mirror it into the backup-side `<SVC>_CONTAINER` override (e.g. `FORGEJO_CONTAINER`). Spec: [specification/features/setup-backup-server.md](specification/features/setup-backup-server.md); research: [docs/research/docker-volume-backup-research.md](docs/research/docker-volume-backup-research.md).
+> **Notes:** Supported `--services` (dump dispatcher in `lib/docker-backup.sh`): `forgejo, planka, kestra, nextcloud, n8n, concourse, openwebui, omnigent, matrix, zulip`. Services whose raw data must never be copied mid-write can be quiesced around the whole run with `--stop-services` (short `docker compose stop`/`up -d` window). With `nextcloud` in `--services` the backup user is added to the group owning `<NEXTCLOUD_HOME>/data` (`www-data`) — otherwise the 0770 data dir and `config.php` are unreadable and borg silently skips all user files. The staging dir (`/var/backup-staging` default) must not be inside `--paths`. Local-disk mode protects against software corruption / accidental deletion but **not** disk failure — mount a separate drive for that. `--no-self-backup` / `--no-initial` on the server script opt out of the automatic self-backup. Installs that customized a service's `CONTAINER_NAME` must mirror it into the backup-side `<SVC>_CONTAINER` override (e.g. `FORGEJO_CONTAINER`). Spec: [specification/features/setup-backup-server.md](specification/features/setup-backup-server.md); research: [docs/research/docker-volume-backup-research.md](docs/research/docker-volume-backup-research.md).
 
 ---
 

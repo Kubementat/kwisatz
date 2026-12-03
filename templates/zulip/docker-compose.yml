@@ -1,0 +1,141 @@
+# Zulip server stack — rendered by tasks/setup-zulip.sh, do not edit.
+# Re-expressed (pinned images, bind mounts) from the official multi-container
+# deployment of https://github.com/zulip/docker-zulip.
+#
+# Secrets are never part of this rendered file:
+#   - the broker/DB passwords stay literal ${ZULIP_*_PASSWORD} tokens here and
+#     resolve at runtime from ${ZULIP_HOME}/.env (mode 600) passed with
+#     --env-file;
+#   - the Zulip entrypoint reads its own secret keys (secret_key,
+#     postgres_password, rabbitmq_password, redis_password,
+#     memcached_password) from mode-600 files named zulip__<key> under
+#     ${ZULIP_HOME}/secrets, mounted into /run/secrets.
+# CERTIFICATES is intentionally unset: nginx serves plain HTTP on 80 inside
+# the container (TLS-terminating-proxy mode). Set TRUST_GATEWAY_IP=True for
+# correct client IPs behind the proxy.
+---
+name: zulip
+
+# Direct mode: {zulip: {external: false}}; Traefik mode adds {proxy: …}.
+networks: ${ZULIP_NETWORKS}
+services:
+  database:
+    image: ${ZULIP_POSTGRES_IMAGE}
+    container_name: zulip-database
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zulip
+      POSTGRES_USER: zulip
+      # resolved at runtime from ${ZULIP_HOME}/.env via --env-file
+      POSTGRES_PASSWORD: "${ZULIP_POSTGRES_PASSWORD}"
+    volumes:
+      - ${ZULIP_HOME}/postgres:/var/lib/postgresql/data:rw
+    networks:
+      - zulip
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zulip -d zulip"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  memcached:
+    image: ${ZULIP_MEMCACHED_IMAGE}
+    container_name: zulip-memcached
+    restart: unless-stopped
+    # SASL auth for user zulip, exactly as upstream docker-zulip composes it
+    # ($$ is compose-escaped — these are shell references, not compose ones).
+    command:
+      - "sh"
+      - "-euc"
+      - |
+        echo 'mech_list: plain' > "$$SASL_CONF_PATH"
+        echo "zulip@$$HOSTNAME:$$ZULIP_MEMCACHED_PASSWORD" > "$$MEMCACHED_SASL_PWDB"
+        echo "zulip@localhost:$$ZULIP_MEMCACHED_PASSWORD" >> "$$MEMCACHED_SASL_PWDB"
+        exec memcached -S
+    environment:
+      SASL_CONF_PATH: "/home/memcache/memcached.conf"
+      MEMCACHED_SASL_PWDB: "/home/memcache/memcached-sasl-db"
+      ZULIP_MEMCACHED_PASSWORD: "${ZULIP_MEMCACHED_PASSWORD}"
+    networks:
+      - zulip
+
+  rabbitmq:
+    image: ${ZULIP_RABBITMQ_IMAGE}
+    container_name: zulip-rabbitmq
+    restart: unless-stopped
+    # the official entrypoint writes default_user/default_pass into
+    # rabbitmq.conf from these — the same thing upstream's command override does
+    environment:
+      RABBITMQ_DEFAULT_USER: zulip
+      RABBITMQ_DEFAULT_PASS: "${ZULIP_RABBITMQ_PASSWORD}"
+    volumes:
+      - ${ZULIP_HOME}/rabbitmq:/var/lib/rabbitmq:rw
+    networks:
+      - zulip
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  redis:
+    image: ${ZULIP_REDIS_IMAGE}
+    container_name: zulip-redis
+    restart: unless-stopped
+    environment:
+      # --requirepass: upstream's whole reason for the custom command line
+      REDIS_ARGS: "--requirepass ${ZULIP_REDIS_PASSWORD}"
+      ZULIP_REDIS_PASSWORD: "${ZULIP_REDIS_PASSWORD}"
+    volumes:
+      - ${ZULIP_HOME}/redis:/data:rw
+    networks:
+      - zulip
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$ZULIP_REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  zulip:
+    image: ${ZULIP_IMAGE}
+    container_name: zulip
+    restart: unless-stopped
+    environment:
+      # must equal the host name the browser hits (port included when the
+      # service is not on 443) — Zulip answers HTTP 400 otherwise
+      SETTING_EXTERNAL_HOST: "${EXTERNAL_HOST}"
+      # any real address works: the image refuses to boot with its example
+      # default zulip-admin@example.com (system check zulip.E001)
+      SETTING_ZULIP_ADMINISTRATOR: "${ZULIP_ADMIN_EMAIL}"
+      SETTING_REMOTE_POSTGRES_HOST: database
+      SETTING_MEMCACHED_LOCATION: memcached:11211
+      SETTING_RABBITMQ_HOST: rabbitmq
+      SETTING_REDIS_HOST: redis
+      # "True" behind the TLS-terminating proxy (X-Forwarded-For from the
+      # gateway), "" in direct mode
+      TRUST_GATEWAY_IP: "${TRUST_GATEWAY_IP}"
+      # CERTIFICATES unset => plain HTTP on 80 (the proxy-mode default)
+    volumes:
+      - ${ZULIP_HOME}/data:/data:rw
+      - ${ZULIP_HOME}/secrets:/run/secrets:ro
+    networks: ${ZULIP_NETS}
+    ports: ${ZULIP_PORTS}
+    labels: ${ZULIP_LABELS}
+    ulimits:
+      # upstream: Zulip handles thousands of client connections through this
+      # (setting it needs root — docker-rootless is not supported)
+      nofile:
+        soft: 1000000
+        hard: 1048576
+    depends_on:
+      database:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      memcached:
+        condition: service_started

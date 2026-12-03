@@ -73,6 +73,17 @@ scripts:
     #   MATRIX_FEDERATION: 'true'   # talk to other Matrix servers (default: private)
     env: {}
     args: []
+  setup-zulip:
+    enabled: false
+    description: Install Zulip team chat (official multi-container docker stack)
+    # Without Traefik the stack serves plain HTTP on ZULIP_HTTP_PORT (8473) on
+    # 127.0.0.1; set ZULIP_DOMAIN (or ZULIP_EXTERNAL_HOST) to the name clients
+    # use, else Zulip answers 400 for that Host header. See README_ZULIP.md.
+    # env:
+    #   ZULIP_TRAEFIK: 'true'               # route through Traefik (needs setup-traefik)
+    #   ZULIP_DOMAIN: chat.example.com      # required with ZULIP_TRAEFIK=true
+    env: {}
+    args: []
   setup-netbird:
     enabled: false
     description: Install self-hosted NetBird (mesh VPN server + dashboard)

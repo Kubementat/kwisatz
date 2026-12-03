@@ -180,6 +180,41 @@ matrix-postgres:
   package: postgres
   version: "17-alpine"
 
+# ── zulip (setup-zulip) — grouped in renovate.json ─────────────────────────────
+
+zulip:
+  # official server image of docker-zulip (the legacy all-in-one image on
+  # Docker Hub is frozen at 11.x — not built on); the tag is <zulip>-<image>
+  datasource: docker
+  package: ghcr.io/zulip/zulip-server
+  version: "13.3-0"
+
+zulip-postgres:
+  # HELD <15: the data volume is tied to the major; a major upgrade is the
+  # documented pg_dump/app:restore path (README_ZULIP.md), never an image bump
+  # (Zulip's own postgres image, 14 is what docker-zulip ships)
+  datasource: docker
+  package: zulip/zulip-postgresql
+  version: "14"
+
+zulip-rabbitmq:
+  datasource: docker
+  package: rabbitmq
+  version: "4.2"
+
+zulip-redis:
+  # upstream composes redis:alpine; pinned to the 8.x line that tag resolves
+  # to (the same major the matrix/nextcloud stacks run)
+  datasource: docker
+  package: redis
+  version: "8-alpine"
+
+zulip-memcached:
+  # upstream composes memcached:alpine; pinned to the 1.6 line it resolves to
+  datasource: docker
+  package: memcached
+  version: "1.6-alpine"
+
 # ── forgejo, excalidraw, planka ───────────────────────────────────────────────
 
 forgejo:

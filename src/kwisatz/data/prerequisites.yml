@@ -28,6 +28,8 @@ requires:
   setup-llama-swap: [setup-docker]
   # every Matrix host is routed through Traefik's proxy network (no LAN mode)
   setup-matrix: [setup-docker, setup-traefik]
+  # Zulip runs direct (published HTTP port) by default; Traefik is optional
+  setup-zulip: [setup-docker]
 
 host:
   setup-vllm: {gpu: true, docker: true}
@@ -38,5 +40,6 @@ host:
   setup-nvidia-container: {gpu: true}
   setup-traefik: {docker: true}
   setup-matrix: {docker: true}
+  setup-zulip: {docker: true}
   # sudo is deliberately absent: every task script escalates, so it is a prerequisite of the
   # run (R-SAFE-006) and not something to declare per target.

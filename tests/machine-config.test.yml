@@ -177,6 +177,20 @@ scripts:
       MATRIX_RTC: "true"
     args: []
 
+  # Zulip (official 5-container stack) — ad-hoc, needs docker first:
+  #   tests/run-vm-tests.sh --scripts setup-docker,setup-zulip
+  # No Traefik here: the stack serves plain HTTP on the published port and
+  # ZULIP_DOMAIN becomes EXTERNAL_HOST (zulip.test:8473). Readiness = /health
+  # inside the container + any HTTP answer through the published port (no
+  # DNS/ACME; a fresh install answers 40x on / before the realm exists).
+  # First boot also generates the realm creation link; re-runs converge.
+  setup-zulip:
+    enabled: false
+    description: Zulip (zulip-server + postgres + rabbitmq + redis + memcached) — ad-hoc via --scripts
+    env:
+      ZULIP_DOMAIN: "zulip.test"
+    args: []
+
   # Standalone client in local mode (no server host) with a small scope.
   setup-backup-client:
     enabled: false

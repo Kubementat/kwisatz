@@ -347,6 +347,7 @@ if ! declare -F bk_service_home >/dev/null 2>&1; then
       openwebui) printf '%s\n' "${OPENWEBUI_HOME:-${PROJECT_DIR:-/srv/openwebui}}" ;;
       omnigent)  printf '%s\n' "${OMNIGENT_HOME:-/srv/omnigent}" ;;
       matrix)    printf '%s\n' "${MATRIX_HOME:-/srv/matrix}" ;;
+      zulip)     printf '%s\n' "${ZULIP_HOME:-/srv/zulip}" ;;
       *) return 1 ;;
     esac
   }
@@ -519,8 +520,51 @@ if ! declare -F bk_dump_service >/dev/null 2>&1; then
           return 1
         fi
         ;;
+      zulip)
+        # Zulip's documented consistent backup: 'app:backup' runs
+        # pg_dump -Fc (user/db zulip) inside the app container and writes
+        # /data/backups/backup-*.sql => ${home}/data/backups on the host.
+        # That dump is the restore point — the bind-mounted postgres/ dir
+        # is not safe to copy mid-write (borg may still archive it, but it
+        # is not trusted). .env and secrets/ are root-owned mode 600 and
+        # unreadable for the backup user, so borg alone would skip them;
+        # they travel as an identity tar via docker (like matrix).
+        local zhome zcompose img before after newest
+        bk_docker_available || return 1
+        zhome="$(bk_service_home zulip)" || return 1
+        zcompose="${zhome}/docker-compose.yml"
+        [[ -f "$zcompose" ]] || { bk_error "no compose file: ${zcompose} — cannot dump zulip"; return 1; }
+        [[ "$(docker inspect --format '{{.State.Status}}' zulip 2>/dev/null || true)" == "running" ]] \
+          || { bk_error "zulip is not running — cannot run app:backup"; return 1; }
+        bk_info "zulip dump (app:backup in container zulip) -> ${dump}.dump"
+        before="$(find "${zhome}/data/backups" -name 'backup-*.sql' -type f 2>/dev/null | sort)"
+        if ! docker compose -f "$zcompose" --env-file "${zhome}/.env" exec -T zulip \
+               /sbin/entrypoint.sh app:backup; then
+          bk_error "app:backup failed in container zulip"
+          return 1
+        fi
+        after="$(find "${zhome}/data/backups" -name 'backup-*.sql' -type f 2>/dev/null | sort)"
+        # the NEWEST dump created by THIS invocation — never a stale one
+        newest="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sort | tail -n1)"
+        [[ -n "$newest" ]] || { bk_error "app:backup wrote no new dump under ${zhome}/data/backups"; return 1; }
+        if ! cp "$newest" "${dump}.dump"; then
+          bk_error "could not copy ${newest} to ${dump}.dump"
+          rm -f "${dump}.dump"
+          return 1
+        fi
+        [[ -s "${dump}.dump" ]] || { bk_error "zulip dump is empty: ${newest}"; rm -f "${dump}.dump"; return 1; }
+        img="$(docker inspect --format '{{.Config.Image}}' zulip 2>/dev/null)" \
+          || { bk_error "zulip container not found — cannot archive the Zulip identity files"; return 1; }
+        bk_info "zulip identity (.env, secrets/) -> ${dump}.identity.tar"
+        if ! docker run --rm --network none --entrypoint sh -v "${zhome}:/m:ro" "$img" -c \
+               'cd /m && tar -cf - .env secrets' > "${dump}.identity.tar"; then
+          bk_error "could not archive the Zulip identity files from ${zhome}"
+          rm -f "${dump}.identity.tar"
+          return 1
+        fi
+        ;;
       *)
-        bk_error "unknown service for dumping: ${svc} (supported: forgejo, planka, kestra, nextcloud, n8n, concourse, openwebui, omnigent, matrix)"
+        bk_error "unknown service for dumping: ${svc} (supported: forgejo, planka, kestra, nextcloud, n8n, concourse, openwebui, omnigent, matrix, zulip)"
         return 1
         ;;
     esac
@@ -640,6 +684,39 @@ if ! declare -F bk_restore_db >/dev/null 2>&1; then
           bk_info "On a NEW host: extract $(basename "${base}").identity.tar from the same snapshot (staging dumps dir),"
           bk_info "then, before setup-matrix.sh: sudo tar -xpf <it> -C ${MATRIX_HOME:-/srv/matrix} (see README_MATRIX.md)"
         fi
+        ;;
+      zulip)
+        # One-time-arguments dump set: <ts>.dump is the pg_dump -Fc produced by
+        # app:backup; <ts>.identity.tar is .env + secrets/ for a NEW host.
+        # DESTRUCTIVE like every restore-db path.
+        local zhome zcompose name
+        bk_docker_available || return 1
+        zhome="$(bk_service_home zulip)" || return 1
+        zcompose="${zhome}/docker-compose.yml"
+        [[ -f "$zcompose" ]] || { bk_error "no compose file: ${zcompose}"; return 1; }
+        case "$file" in
+          *.identity.tar) file="${file%.identity.tar}.dump" ;;
+          *.dump)         : ;;
+          *) bk_error "unrecognized zulip dump file: ${file}"; return 1 ;;
+        esac
+        [[ -f "$file" ]] || { bk_error "zulip dump file not found: ${file}"; return 1; }
+        [[ "$(docker inspect --format '{{.State.Status}}' zulip 2>/dev/null || true)" == "running" ]] \
+          || { bk_error "the zulip stack is not running — app:restore needs it up (see README_ZULIP.md for the one-shot path)"; return 1; }
+        name="$(basename "$file")"; name="${name%.dump}.sql"
+        bk_info "zulip restore: ${file} -> app:restore ${name} (DESTRUCTIVE — the running Zulip drops the schema and re-creates it)"
+        if ! docker cp "$file" "zulip:/data/backups/${name}"; then
+          bk_error "could not copy the dump into the zulip container"
+          return 1
+        fi
+        if ! docker compose -f "$zcompose" --env-file "${zhome}/.env" exec -T zulip \
+               /sbin/entrypoint.sh app:restore "$name"; then
+          bk_error "app:restore failed — inspect: sudo docker compose -f ${zcompose} logs zulip"
+          return 1
+        fi
+        docker exec zulip rm -f "/data/backups/${name}" || true
+        bk_info "identity files (.env, secrets/) are NOT restored here — on the same host they are unchanged."
+        bk_info "On a NEW host: extract zulip-<ts>.identity.tar from the same snapshot, then run"
+        bk_info "setup-zulip.sh (it reuses the stored secrets) before restoring (see README_ZULIP.md)"
         ;;
       *)
         bk_error "unknown service for restore: ${svc}"
