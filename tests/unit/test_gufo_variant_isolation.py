@@ -394,3 +394,25 @@ class TestSiblingsAreCountedOnce:
         assert lines, "the sibling stack was not reported at all"
         names = [line for line in result.stdout.splitlines() if "8911" in line]
         assert len(names) <= 1, f"the same sibling is listed {len(names)} times"
+
+    def test_the_env_name_alone_is_enough(self, scratch, rendered):
+        """Only one of the two names, the one that is not a directory.
+
+        Both legacy scripts read `STRIX_SIBLING_ENV` for the .env inside a
+        sibling directory, and the unification read only the directory. An
+        operator who set the name the old scripts had got a stack that simply
+        was not on the list, so `--check` said "one stack" about a box with two
+        and the budget arithmetic that follows was wrong by one whole stack.
+        """
+        sibling = scratch["root"] / "env-named-sibling"
+        sibling.mkdir(parents=True, exist_ok=True)
+        (sibling / ".env").write_text('PORT=8911\nGUFO_MODEL_NAME="env-only-stack"\n')
+        result = run_task(scratch, "--variant", "qwen38-flash", "--check",
+                          "--dir", str(rendered["qwen38-flash"]),
+                          extra_env={"STRIX_SIBLING_ENV": str(sibling / ".env")})
+        assert result.returncode == 0, result.stdout + result.stderr
+        reported = [line for line in result.stdout.splitlines() if "env-only-stack" in line]
+        assert reported, (
+            "STRIX_SIBLING_ENV named a stack and --check did not report it — the "
+            "name is read or it is not, and a silently ignored lever is the failure"
+        )

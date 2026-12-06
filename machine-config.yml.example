@@ -194,9 +194,15 @@ scripts:
       # GPU_RESERVE_GIB: '120'              # read-only here: written by the tuning task
       # STRIX_SIBLING_DIR: ''               # a Gufo stack outside the variant
       #                                     # table, for the coexistence checks
+      # STRIX_SIBLING_ENV: ''               # that stack's .env, the name both
+      #                                     # legacy scripts read. Both names
+      #                                     # *add* a stack; neither may repeat
+      #                                     # one the table already found
     # requires AMD Strix Halo, kernel >= 6.18.9, ~125 GiB RAM, setup-docker,
     # setup-llama-swap and a rebooted setup-strix-halo-tuning. Disk: ~120 GB for
-    # Flash-Next, ~45 GB for the 27B, ~130 GB for Qwen4-35B-A3B, counted only
+    # Flash-Next, ~45 GB for the 27B, ~41 GB for Qwen4-35B-A3B (its second shard
+    # is byte-identical across the quant ladder, so a box that cached any other
+    # quant of that repo pays for shard 1 and the projector only), counted only
     # for what is still missing. Do not enable together with the
     # TensorFold/Spark entries.
     args: ['--variant', 'qwen38-flash']
@@ -205,7 +211,7 @@ scripts:
   # network has no room for two engines on one port (8901 Flash-Next, 8902 the
   # 27B, 8903 Qwen4-35B-A3B).
   #   args: ['--variant', 'qwen38-27b']        # ~45 GB free disk
-  #   args: ['--variant', 'qwen4-35b-a3b']     # ~130 GB free disk, needs Gufo 0.40.0
+  #   args: ['--variant', 'qwen4-35b-a3b']     # ~41 GB free disk, needs Gufo 0.40.0
   # All three at once: `args: ['--variant', 'all']`, which converges them
   # sequentially, cheapest checkpoint first.
   #
