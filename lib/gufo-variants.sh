@@ -88,6 +88,14 @@
 #                     that shard is byte-identical across the quant ladder.
 #                     The gate subtracts it, so the ask names what is actually
 #                     missing instead of the whole ladder.
+#   gate_mmproj_gb    what the gate charges for the vision projector when only
+#                     that file is missing. Include it in `gate_weights_gb` (the
+#                     projector is part of the checkpoint, not extra on top of
+#                     it), so charging the whole budget for missing shards does
+#                     not double-count it. A row that declares NO per-piece
+#                     numbers is read by the gate as "one legacy number": that
+#                     is what the two Strix stacks have always printed, and it
+#                     is kept verbatim for them.
 #   min_free_gb       documented total for a cold install, and the thing
 #                     GUFO_MIN_FREE_GB (the old STRIX_*_MIN_FREE_GB) overrides.
 #   input             what the entry advertises in the catalog. Gufo's own
@@ -136,6 +144,7 @@ declare -A GUFO_VARIANT_TABLE=(
   [qwen38-27b.weights_gb]="17.6"
   [qwen38-27b.gate_weights_gb]="20"
   [qwen38-27b.gate_shared_gb]=""
+  [qwen38-27b.gate_mmproj_gb]=""
   [qwen38-27b.min_free_gb]="45"
   [qwen38-27b.input]="text, image"
   [qwen38-27b.reasoning]="true"
@@ -171,6 +180,7 @@ llama.cpp entry, so a client that normalises model names would land there."
   [qwen38-flash.weights_gb]="111.3"
   [qwen38-flash.gate_weights_gb]="95"
   [qwen38-flash.gate_shared_gb]=""
+  [qwen38-flash.gate_mmproj_gb]=""
   [qwen38-flash.min_free_gb]="120"
   [qwen38-flash.input]="text, image"
   [qwen38-flash.reasoning]="true"
@@ -206,6 +216,10 @@ the coexistence problem, not the coexistence bystander."
   [qwen4-35b-a3b.weights_gb]="36.2"
   [qwen4-35b-a3b.gate_weights_gb]="37.1"
   [qwen4-35b-a3b.gate_shared_gb]="11.5"
+  # 36.2 GB of shards + 0.9 GB of projector = 37.1 GB, so "shards missing" can
+  # charge the whole budget without adding the projector a second time, and
+  # "only the projector is missing" charges 0.9 and not 0.
+  [qwen4-35b-a3b.gate_mmproj_gb]="0.9"
   [qwen4-35b-a3b.min_free_gb]="41"
   [qwen4-35b-a3b.input]="text, image"
   [qwen4-35b-a3b.reasoning]="true"

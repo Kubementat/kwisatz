@@ -817,9 +817,18 @@ gufo_weight_cost_gb() {
       GUFO_WEIGHT_GB="$(awk -v c="$GUFO_WEIGHT_GB" -v s="$GUFO_VARIANT_SHARED_GB" 'BEGIN {printf "%.1f", c - s}')"
       GUFO_WEIGHT_WHY="checkpoint minus ${GUFO_VARIANT_SHARED_GB} GB of the shard this box already has"
     fi
-  elif [[ $mmproj_missing -eq 1 && -n "${GUFO_VARIANT_MMPROJ_GB:-}" ]]; then
-    GUFO_WEIGHT_GB="$GUFO_VARIANT_MMPROJ_GB"
-    GUFO_WEIGHT_WHY="only the projector is missing"
+  elif [[ $mmproj_missing -eq 1 ]]; then
+    if [[ -n "${GUFO_VARIANT_MMPROJ_GB:-}" ]]; then
+      GUFO_WEIGHT_GB="$GUFO_VARIANT_MMPROJ_GB"
+      GUFO_WEIGHT_WHY="only the projector is missing"
+    else
+      # A piece that is missing and has no declared size must never be charged
+      # 0 GB: 0 reads as "nothing missing", the free-space check gets skipped,
+      # and the download that follows is the surprise. Charge the whole weight
+      # budget, the way this gate already charges for anything it cannot price.
+      GUFO_WEIGHT_GB="${GUFO_VARIANT_GATE_GB:-0}"
+      GUFO_WEIGHT_WHY="only the projector is missing, and this variant declares no size for it — charging the whole weight budget rather than nothing"
+    fi
   else
     GUFO_WEIGHT_WHY="nothing missing"
   fi
