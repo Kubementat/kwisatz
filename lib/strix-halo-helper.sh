@@ -798,7 +798,7 @@ fi
 if ! declare -F strix_status_cache_ram_sum > /dev/null 2>&1; then
   strix_status_cache_ram_sum() {
     declare -F gufo_variant_get >/dev/null 2>&1 || return 0
-    local v dir own="" gb="" per="" sum=0 shown=0 detail=""
+    local v dir own="" gb="" per="" tag="" sum=0 shown=0 detail=""
     local default_bytes=34359738368 # 32 GiB: Gufo's own ceiling when it decides
     for dir in "$@"; do
       own=""
@@ -810,15 +810,34 @@ if ! declare -F strix_status_cache_ram_sum > /dev/null 2>&1; then
         detail+=" $(basename "$dir")=off"
         continue
       fi
+      # "Empty" and "absent" are not the same answer, and only one of them may
+      # be completed from the table:
+      #
+      #   written as empty  — the task wrote the line and left it blank, which
+      #                       is the documented "the engine decides" case. A
+      #                       table slice here would report a budget this stack
+      #                       never passes, and the total under it is fiction.
+      #   not in the file   — the .env predates the key (a stack installed before
+      #                       this existed and never re-run). Reading the row it
+      #                       was installed from is the honest guess.
       if [[ -z "$per" ]]; then
-        per="$default_bytes"
-        [[ -n "$own" ]] && per="$(gufo_variant_get "$own" cache_ram_bytes)"
-        [[ -n "$per" ]] || per="$default_bytes"
+        if strix_env_key_present "${dir}/.env" GUFO_CACHE_RAM_BYTES; then
+          per="$default_bytes"
+          tag="(engine default)"
+        elif [[ -n "$own" ]] && [[ -n "$(gufo_variant_get "$own" cache_ram_bytes)" ]]; then
+          per="$(gufo_variant_get "$own" cache_ram_bytes)"
+          tag="(from the table, key not in .env)"
+        else
+          per="$default_bytes"
+          tag="(engine default)"
+        fi
+      else
+        tag=""
       fi
       [[ "$per" =~ ^[0-9]+$ ]] || continue
       sum=$((sum + per))
       shown=$((shown + 1))
-      detail+=" $(basename "$dir")=$((per / 1073741824))G"
+      detail+=" $(basename "$dir")=$((per / 1073741824))G${tag:+ $tag}"
     done
     printf '  RAM-cache budgets:%s  = %s GiB in total\n' \
       "${detail:- none set explicitly}" \
@@ -1606,6 +1625,16 @@ fi
 #   compares `"qwen38-27b-gufo"` against `qwen38-27b-gufo` and concludes they
 #   are different things.
 if ! declare -F strix_env_value > /dev/null 2>&1; then
+  # strix_env_key_present <file> <key>
+  #   Is the KEY there, in any state? env_file_get answers "what is the value"
+  #   and cannot tell an empty value from a missing line, and the difference is
+  #   the whole question for a key whose blank means "the engine decides".
+  strix_env_key_present() {
+    local file="$1" key="$2"
+    [[ -f "$file" ]] || return 1
+    grep -Eq "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$file"
+  }
+
   strix_env_value() {
     local value
     value="$(env_file_get "$1" "$2" 2>/dev/null)" || return 1
