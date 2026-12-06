@@ -148,6 +148,11 @@ RENDER_ONLY=0
 
 # Flags whose meaning is per-variant, so giving them together with more than
 # one variant is a contradiction rather than a preference.
+#
+# "Set" means *this run was told* — by flag OR by environment. It has to mean
+# that, because the guards below are what stop `--variant all` from binding
+# three stacks to one port, and a guard armed only by the command line is armed
+# by half the ways an operator expresses an intent.
 PORT_SET=0
 HT_SET=0
 DIR_SET=0
@@ -160,8 +165,13 @@ STATE_OVERRIDE=""
 # scripts did exactly this, resolving STATE_DIR from the environment or the
 # variant's /srv dir and never from --dir.
 STATE_DIR_FROM_ENV="${STATE_DIR:-}"
-if [[ -n "${DIR_OVERRIDE:-}" ]]; then DIR_SET=1; fi
-if [[ -n "${STATE_OVERRIDE:-}" ]]; then STATE_SET=1; fi
+# Only the port is a collision: healthCheckTimeout is a single global field in
+# llama-swap, so giving it one number for several stacks is a choice, not a
+# conflict. It therefore reads as a preference and does not arm the guard that
+# --health-timeout-on-the-command-line does.
+if [[ -n "${PORT_OVERRIDE}" ]]; then PORT_SET=1; fi
+if [[ -n "${DIR_OVERRIDE}" ]]; then DIR_SET=1; fi
+if [[ -n "${STATE_OVERRIDE}" ]]; then STATE_SET=1; fi
 
 GUFO_VARIANT="${GUFO_VARIANT:-}"
 VARIANT_ALL=0
@@ -190,8 +200,9 @@ OPTIONS
                        is how you end up with a partially filled cache and no
                        idea which download was the one that failed.
   --port <n>           Port Gufo binds on the host network (default: the
-                       variant's own). Applies to one variant only — use
-                       --variant with a single name when you set it.
+                       variant's own). Applies to one variant only: three stacks
+                       on one port is a collision, so --port and GUFO_PORT are
+                       both refused together with --variant all.
   --health-timeout <s> Seconds a first load may take (default: the variant's
                        own). Raises llama-swap's GLOBAL healthCheckTimeout to
                        at least this, and bounds the smoke-test wait.
