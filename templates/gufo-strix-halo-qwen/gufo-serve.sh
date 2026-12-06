@@ -34,8 +34,37 @@ if [[ ! -r "${GUFO_ENV_FILE}" ]]; then
   echo "gufo-serve.sh: cannot read ${GUFO_ENV_FILE} — re-run tasks/setup-gufo-strix-halo-qwen.sh" >&2
   exit 1
 fi
+# GUFO_SPEC_ARGS is the one key here that an operator is told they may set
+# outside this file, so its precedence has to be settled before anything reads
+# it, and the only moment that is possible is here:
+#
+#   environment  >  ${GUFO_ENV_FILE}  >  the variant's own answer, baked in when
+#                                          the task rendered this file
+#
+# The middle term is what `source` below decides unless it is caught, and
+# catching it silently is the bug this block removes: sourcing overwrites an
+# exported value, so the file's copy won and "disable it for one serve" needed
+# an edit to the very file whose comment says not to edit it. What was in the
+# environment when llama-swap exec'd this wrapper is a decision about THIS serve;
+# the file is what the last render decided. The environment wins, out loud.
+#
+# This is deliberately only this one key. PORT and the paths are the file's, and
+# letting the environment override them would make a llama-swap environment the
+# operator's real config.
+GUFO_SPEC_ARGS_IN_ENV="${GUFO_SPEC_ARGS+set}"
+GUFO_SPEC_ARGS_FROM_ENV="${GUFO_SPEC_ARGS-}"
+
 # shellcheck source=/dev/null
 source "${GUFO_ENV_FILE}"
+
+if [[ "${GUFO_SPEC_ARGS_IN_ENV}" == "set" ]]; then
+  if [[ "${GUFO_SPEC_ARGS_FROM_ENV}" != "${GUFO_SPEC_ARGS:-}" ]]; then
+    printf 'gufo-serve.sh: GUFO_SPEC_ARGS is "%s" in the environment, not "%s" as %s holds it — serving the environment value\n' \
+      "${GUFO_SPEC_ARGS_FROM_ENV:-<empty>}" "${GUFO_SPEC_ARGS:-<empty>}" "${GUFO_ENV_FILE}" >&2
+  fi
+  GUFO_SPEC_ARGS="${GUFO_SPEC_ARGS_FROM_ENV}"
+fi
+unset GUFO_SPEC_ARGS_IN_ENV GUFO_SPEC_ARGS_FROM_ENV
 
 # ── Defaults that only exist so a hand-edited .env cannot crash this ──────────
 PORT="${PORT:-${GUFO_PORT_DEFAULT}}"
