@@ -1,9 +1,9 @@
-# Qwen3.8-27B — Gufo on AMD Strix Halo (Ryzen AI MAX+ 395 / gfx1151).
+# ${GUFO_TITLE} — Gufo on AMD Strix Halo (Ryzen AI MAX+ 395 / gfx1151).
 #
-# Catalog fragment rendered by tasks/setup-gufo-strix-halo-qwen38-27b.sh
+# Catalog fragment rendered by tasks/setup-gufo-strix-halo-qwen.sh --variant ${GUFO_VARIANT_NAME}
 # (PROJECT_DIR, STATE_DIR, HF_CACHE_DIR, GUFO_PORT, LLAMA_SWAP_PORT,
 # GUFO_MODEL_NAME, GUFO_CONTAINER_NAME, GUFO_CONTEXT_WINDOW, GUFO_MAX_TOKENS,
-# GUFO_MODEL_CACHE_NAME)
+# GUFO_MODEL_CACHE_NAME, GUFO_INPUT)
 # and merged additively into models.yml by tasks/merge-model-entry.py.
 #
 # llama-swap owns the container lifecycle:
@@ -21,12 +21,11 @@ providers:
   - name: local
     baseUrl: http://localhost:${LLAMA_SWAP_PORT}/v1
     models:
-      # The llama.cpp entry is "qwen3.8-27b" and the TensorFold one is
-      # "qwen3.8-27b-tf". All three are the same weights, so the ids name the
-      # engine, and the aliases below must not collide with either — that is
-      # the whole point of the -gufo suffix. The llama.cpp entry is expected to
-      # be the unreliable one on gfx1151 (it ships --spec-type draft-mtp with
-      # no -fa/--no-mmap/-ngl), which is why this one exists.
+      # The id names the ENGINE, not the weights: the same checkpoint can be
+      # served by llama.cpp or by TensorFold, and those entries are already in
+      # this catalog. That is why every Gufo entry ends in -gufo and why the
+      # alias list below is checked against every other entry that could
+      # collide with it, including by lower-casing.
       - name: ${GUFO_MODEL_NAME}
         type: local
         env:
@@ -64,28 +63,28 @@ providers:
           proxy: "http://127.0.0.1:${GUFO_PORT}"
           checkEndpoint: "/v1/models"
           # First-load wait is the GLOBAL llama-swap healthCheckTimeout, which
-          # the setup script raises to GUFO_27B_HEALTH_TIMEOUT (per-model
-          # values are ignored by llama-swap; kwisatz's template renders 500 s,
-          # far below a first load on a cold page cache). Never auto-unload —
-          # see the plan's coexistence note (ttl 0 is decision B).
+          # the setup script raises to ${GUFO_HEALTH_TIMEOUT} (per-model values
+          # are ignored by llama-swap; kwisatz's template renders 500 s, which
+          # is well below a first load of a checkpoint this size). Never
+          # auto-unload: on a box that can only keep one model resident, a
+          # background eviction is a random 40-second pause for whoever asks
+          # next.
           ttl: 0
-          aliases:
-            # The repo's own file-name-derived id, and a "gufo" flavour tag so
-            # a client can name the engine instead of the quantisation. No
-            # case-only alias, and no bare "qwen3.8": that belongs to the
-            # TensorFold entry.
-            # One alias is enough, and it is the file-name form. Everything
-            # deliberately left out, with the reason:
-            #   "qwen3.8-27"   TensorFold 27B's alias
-            #   "qwen3.8"      TensorFold Flash-Next's alias
-            #   "Qwen3.8-27B"  lower-cases straight onto the llama.cpp entry
-            #                  "qwen3.8-27b", so a client that normalises the
-            #                  model name would silently leave this engine
-            #   -gufo itself   an alias equal to the id is a duplicate of the
-            #                  entry, not a second way to reach it
-            - "Qwen3.8-27B-GGUF"
+          # One substitution that carries the whole list, brackets and all.
+          # Interpolating into a flow sequence is a tempting one-line trick, but
+          # `${V}` inside `[ ]` is not a YAML node, so the template itself stops
+          # parsing and the first reader to notice is the one rendering it. Here
+          # the file is valid YAML with or without the value filled in, which is
+          # what makes the template worth linting.
+          aliases: ${GUFO_ALIASES_YAML_LIST}
         agent:
           contextWindow: ${GUFO_CONTEXT_WINDOW}
           maxTokens: ${GUFO_MAX_TOKENS}
-          reasoning: true
-          input: [text, image]
+          reasoning: ${GUFO_REASONING}
+          # What Gufo's own modality column claims for this checkpoint, not
+          # what the model release says: a client that is told this entry takes
+          # video will send video and get an error, which is a bad way to find
+          # out what an entry supports.
+          # A flow list the task builds, for the same reason `aliases` does
+          # above: the template must parse on its own.
+          input: ${GUFO_INPUT_YAML_LIST}

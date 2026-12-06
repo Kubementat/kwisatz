@@ -739,6 +739,102 @@ strix_status_memory_budget() {
 }
 
 # =============================================================================
+# THE VARIANTS ON THIS BOX, SUMMED
+#
+# strix_status_memory_budget prints the reference table: what each checkpoint
+# costs when it is on the aperture. That is the right thing to have on hand
+# before you install, and the wrong thing to ask "what is on my box *now*".
+#
+# So this function asks the second question. It reads the variant table (when
+# the task has sourced lib/gufo-variants.sh — it is a getter-only file, so
+# reading it here is data, not an import of someone's logic), keeps the ones
+# whose service directory exists, and prints them against the running reserve:
+# weights summed, then the RAM-cache budgets summed, because Gufo applies its
+# own "half of free RAM, at most 32 GiB" rule per process and nothing in the
+# engine reconciles those numbers across stacks.
+# =============================================================================
+
+if ! declare -F strix_status_memory_budget_variants > /dev/null 2>&1; then
+  strix_status_memory_budget_variants() {
+    declare -F gufo_variant_get >/dev/null 2>&1 || return 0
+    local reserve="${GPU_RESERVE_GIB:-120}"
+    local v dir rows="" total_gb=0.0 installed=0
+    local -a dirs=()
+    for v in $(gufo_variant_list); do
+      dir="$(gufo_variant_get "$v" dir)"
+      [[ -f "${dir}/.env" ]] || continue
+      installed=$((installed + 1))
+      dirs+=("$dir")
+      local gb
+      gb="$(gufo_variant_get "$v" weights_gb)"
+      total_gb="$(awk -v t="$total_gb" -v g="$gb" 'BEGIN {printf "%.1f", t + g}')"
+      rows+="$(printf '  │ %-26s │ %7s GB │ %6s GiB │' "$v" "$gb" \
+        "$(awk -v g="$gb" 'BEGIN {printf "%.1f", g * 1000000000 / 1073741824}')")\n"
+    done
+    if [[ "$installed" -eq 0 ]]; then
+      printf '  Installed Gufo stacks: none in the variant table (this box has nothing to sum)\n'
+      return 0
+    fi
+    printf '  Installed here, summed against the %s GiB aperture:\n' "$reserve"
+    printf '  ┌──────────────────────────┬──────────┬──────────┐\n'
+    printf '  │ variant                  │ weights  │    GiB   │\n'
+    printf '  ├──────────────────────────┼──────────┼──────────┤\n'
+    printf "%b" "$rows"
+    printf '  └──────────────────────────┴──────────┴──────────┘\n'
+    printf '  weights total %s GB = %s GiB of a %s GiB reserve, before KV state,\n' \
+      "$total_gb" \
+      "$(awk -v g="$total_gb" 'BEGIN {printf "%.1f", g * 1000000000 / 1073741824}')" \
+      "$reserve"
+    printf '  sidecars and the OS. Load one at a time through llama-swap.\n'
+    strix_status_cache_ram_sum "${dirs[@]}"
+  }
+fi
+
+# strix_status_cache_ram_sum <service_dir>...
+#   The --cache-ram-bytes each installed stack will actually pass. Empty means
+#   "the engine's own rule" (half of free RAM, at most 32 GiB per process), and
+#   that is the number to add when nothing was set explicitly — otherwise the
+#   sum reads as zero and the whole point of printing it is lost.
+if ! declare -F strix_status_cache_ram_sum > /dev/null 2>&1; then
+  strix_status_cache_ram_sum() {
+    declare -F gufo_variant_get >/dev/null 2>&1 || return 0
+    local v dir own="" gb="" per="" sum=0 shown=0 detail=""
+    local default_bytes=34359738368 # 32 GiB: Gufo's own ceiling when it decides
+    for dir in "$@"; do
+      own=""
+      for v in $(gufo_variant_list); do
+        [[ "$(gufo_variant_get "$v" dir)" == "$dir" ]] && own="$v"
+      done
+      per="$(strix_env_value "${dir}/.env" GUFO_CACHE_RAM_BYTES 2>/dev/null || true)"
+      if [[ "$per" == "off" ]]; then
+        detail+=" $(basename "$dir")=off"
+        continue
+      fi
+      if [[ -z "$per" ]]; then
+        per="$default_bytes"
+        [[ -n "$own" ]] && per="$(gufo_variant_get "$own" cache_ram_bytes)"
+        [[ -n "$per" ]] || per="$default_bytes"
+      fi
+      [[ "$per" =~ ^[0-9]+$ ]] || continue
+      sum=$((sum + per))
+      shown=$((shown + 1))
+      detail+=" $(basename "$dir")=$((per / 1073741824))G"
+    done
+    printf '  RAM-cache budgets:%s  = %s GiB in total\n' \
+      "${detail:- none set explicitly}" \
+      "$(awk -v s="$sum" 'BEGIN {printf "%.1f", s / 1073741824}')"
+    if [[ "$shown" -gt 1 ]]; then
+      printf '  more than one stack is installed, so these are the budgets the task\n'
+      printf '  wrote rather than the engine default: Gufo applies its own rule per\n'
+      printf '  process, and nothing reconciles those numbers against each other.\n'
+    else
+      printf '  one stack, so the engine default (half of free RAM, at most 32 GiB)\n'
+      printf '  is what runs unless this file says otherwise.\n'
+    fi
+  }
+fi
+
+# =============================================================================
 # WEIGHTS: PRESENCE AND THE DOWNLOAD GATE
 # =============================================================================
 
@@ -1058,6 +1154,37 @@ strix_pull_engine_image() {
     return 1
   fi
 }
+
+# =============================================================================
+# HOW BIG THE ENGINE IMAGE ACTUALLY IS
+# =============================================================================
+
+# strix_image_size_gb <ref>
+#   Rounds up the installed size of a local image, or returns 1 when the
+#   reference is not on the box.
+#
+#   This exists because the alternative is a constant. The Gufo runtime image
+#   has always been budgeted as 25 GB, and it is not: measured against
+#   `docker image inspect`'s .Size it is a few GB. A constant that is 7x the
+#   thing it describes does not make a gate careful, it makes the gate say no
+#   to installs that fit — and that is the exact conversation an operator has
+#   with a 43 GB-free box and a 25 GB download.
+#
+#   So: measure when the image is here. When it is not, there is nothing to
+#   measure, and the caller falls back to GUFO_IMAGE_GB with the understanding
+#   that the number is a guess it inherited, not a reading. (Checking both the
+#   digest and the tag reference is part of that: `docker pull repo:0.40.0`
+#   does not make `repo@sha256:…` inspectable, so one reference is not a
+#   measurement of the box.)
+if ! declare -F strix_image_size_gb > /dev/null 2>&1; then
+  strix_image_size_gb() {
+    local ref="${1:-}" size
+    [[ -n "$ref" ]] || return 1
+    size="$(docker image inspect --format '{{.Size}}' "$ref" 2>/dev/null || true)"
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
+    awk -v b="$size" 'BEGIN {printf "%d\n", (b + 1073741823) / 1073741824}'
+  }
+fi
 
 # =============================================================================
 # LAYOUT AND RENDERING

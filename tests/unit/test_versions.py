@@ -48,6 +48,10 @@ NOT_A_PIN = re.compile(r"^(?:[0-9]+|true|false|unknown|-.*|/.*|<.*|https?://.*)$
 ALLOWED = {
     ("setup-gufo-strix-halo-qwen38-flash.sh", "HSA_OVERRIDE_GFX_VERSION"),
     ("setup-gufo-strix-halo-qwen38-27b.sh", "HSA_OVERRIDE_GFX_VERSION"),
+    # The unified task carries the identical gfx1151 ISA override the two
+    # scripts above it were folded into. It is a per-arch constant of the
+    # container environment, not a component version — nothing is pinned by it.
+    ("setup-gufo-strix-halo-qwen.sh", "HSA_OVERRIDE_GFX_VERSION"),
     ("setup-deepseek-harness.sh", "DSH_NODE_VERSION"),
     # the local tag the pinned recipe's prepare.sh builds — follows the recipe, not a pull
     ("setup-tensorfold-spark-qwen38-flash.sh", "TENSORFOLD_IMAGE"),
