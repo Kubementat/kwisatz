@@ -882,19 +882,20 @@ check_status() {
 }
 
 # The two legacy stacks still own the "both" wording, so --check on a box that
-# has exactly those two keeps the paragraph it has always had.
+# has exactly those two keeps the paragraph it has always had. The question is
+# "which of the two legacy stacks are ON this box", so the test is whether the
+# directory EXISTS, never whether it is absent — a `continue` on `-f .env` reads
+# the other way round and answers "zero stacks installed" with "both".
 gufo_legacy_budget_label() {
-  local own="$1" seen_flash=0 seen_27b=0
-  local sv sd
-  for sv in qwen38-flash qwen38-27b; do
-    sd="$(gufo_variant_get "$sv" dir)"
-    if [[ "$sv" == "$own" || -f "${sd}/.env" ]]; then continue; fi
-    if [[ "$sv" == "qwen38-flash" ]]; then seen_flash=1; fi
-    if [[ "$sv" == "qwen38-27b" ]]; then seen_27b=1; fi
-  done
-  if [[ $seen_27b -eq 1 && $seen_flash -eq 1 ]]; then
+  local own="$1"
+  local flash_dir x27b_dir seen_flash=0 seen_27b=0
+  flash_dir="$(gufo_variant_get qwen38-flash dir)"
+  x27b_dir="$(gufo_variant_get qwen38-27b dir)"
+  if [[ "$own" == "qwen38-flash" || -f "${flash_dir}/.env" ]]; then seen_flash=1; fi
+  if [[ "$own" == "qwen38-27b" || -f "${x27b_dir}/.env" ]]; then seen_27b=1; fi
+  if [[ $seen_flash -eq 1 && $seen_27b -eq 1 ]]; then
     printf 'both\n'
-  elif [[ -f "$(gufo_variant_get qwen38-flash dir)/.env" || "$own" == "qwen38-flash" ]]; then
+  elif [[ $seen_flash -eq 1 ]]; then
     printf 'flash\n'
   else
     printf '27b\n'
