@@ -147,6 +147,12 @@ FORCE="${FORCE:-0}"
 SKIP_SMOKE="${SKIP_SMOKE:-0}"
 CHECK_ONLY=0
 RENDER_ONLY=0
+# Set by the aperture block during --check: 1 while nothing says "this will not
+# fit", 0 as soon as one variant's sessions x context overruns the ceiling this
+# box reports. It is the only reason --check exits non-zero, and it never
+# refuses an install — a ceiling that comes from a half-tuned box is a fact
+# about the box's tuning, not a fact about the configuration.
+GUFO_FITS_OK=1
 
 # Flags whose meaning is per-variant, so giving them together with more than
 # one variant is a contradiction rather than a preference.
@@ -608,7 +614,36 @@ gufo_variant_vars() {
   if [[ ! -v GUFO_SPEC_ARGS ]]; then
     GUFO_SPEC_ARGS="$(gufo_variant_get "$v" spec_args)"
   fi
+  # Sessions and context, resolved as env > this stack's .env > the variant row.
+  #
+  # The middle layer is the point, and it is the reason this is not written as
+  # `${X:-table}`. `/srv/<service>/.env` is where a stack setting lands: the
+  # serve wrapper already sources it, it already honours `GUFO_CONTEXT_LENGTH`
+  # and passes `GUFO_SESSIONS` through, and `machine-config.yml`'s
+  # `scripts.<name>.env:` mapping is only how a value *arrives* at the task.
+  # Before this, the task read environment-then-table and rendered both keys
+  # back down, so an edit made in the file the wrapper actually reads was
+  # overwritten on the next run and `--check` and `models.yml` described a
+  # configuration the stack was not serving.
+  #
+  # Convergence direction, because it is the part someone will trip over: the
+  # value is *written* back into `.env`, but what is written is what was read,
+  # so a hand-edit in the stack's own file is the override that survives a
+  # re-run, and the variant row is a first-install default rather than the
+  # answer of record for a stack that already exists.
+  #
+  # The two names are not one name, and that is not an accident to fix here.
+  # `GUFO_CONTEXT_WINDOW` is the task's environment lever (tasks/*.sh) and
+  # `GUFO_CONTEXT_LENGTH` is the serve wrapper's file lever
+  # (templates/gufo-strix-halo-qwen/gufo-serve.sh). Unifying them renames a
+  # documented variable, which is a release-note change, not a unification.
+  if [[ -z "${GUFO_CONTEXT_WINDOW:-}" ]]; then
+    GUFO_CONTEXT_WINDOW="$(strix_env_value "${PROJECT_DIR}/.env" GUFO_CONTEXT_LENGTH 2>/dev/null || true)"
+  fi
   GUFO_CONTEXT_WINDOW="${GUFO_CONTEXT_WINDOW:-$(gufo_variant_get "$v" context)}"
+  if [[ -z "${GUFO_SESSIONS:-}" ]]; then
+    GUFO_SESSIONS="$(strix_env_value "${PROJECT_DIR}/.env" GUFO_SESSIONS 2>/dev/null || true)"
+  fi
   GUFO_SESSIONS="${GUFO_SESSIONS:-$(gufo_variant_get "$v" sessions)}"
   GUFO_SHM_SIZE="${GUFO_SHM_SIZE:-$(gufo_variant_get "$v" shm_size)}"
   # Off by default for every variant, exactly as both legacy scripts had it:
@@ -915,6 +950,17 @@ check_status() {
   echo
   strix_status_memory_budget "$(gufo_legacy_budget_label "$v")"
   strix_status_memory_budget_variants
+  # Sessions x context, multiplied, against the aperture this box reports. The
+  # line above it used to quote "headroom for KV cache and sessions", which is
+  # how --check ended up telling every variant it could serve 256K: the
+  # multiplication never happened, so the answer was always yes.
+  local gu_state gu_resident gu_verdict=0
+  gu_state="$(gufo_variant_get "$v" state_kib_per_token)"
+  gu_resident="$(gufo_variant_get "$v" resident_gib)"
+  strix_status_aperture "$GUFO_SESSIONS" "$GUFO_CONTEXT_WINDOW" "$gu_resident" "$gu_state" || gu_verdict=$?
+  if [[ "$gu_verdict" == "1" ]]; then
+    GUFO_FITS_OK=0
+  fi
   local env_f
   for env_f in "${GUFO_SIBLING_ENVS[@]}"; do
     strix_sibling_port_warning "$GUFO_PORT" "$env_f"
@@ -955,6 +1001,16 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     gufo_variant_vars "$v"
     check_status "$v"
   done
+  if [[ "$GUFO_FITS_OK" != "1" ]]; then
+    echo
+    err_msg "one or more stacks above do not fit the aperture this box reports."
+    err_msg "The number is sessions x context x the row's measured KiB/token/session; the"
+    err_msg "source of the ceiling is printed next to it, and a box with only"
+    err_msg "amdgpu.gttsize= written reports its tuning default rather than its capacity."
+    err_msg "Lower --sessions or --context (or set them in the stack's .env), or tune both"
+    err_msg "kernel knobs and reboot. Nothing was downloaded or changed: --check writes nothing."
+    exit 1
+  fi
   exit 0
 fi
 
@@ -1077,6 +1133,36 @@ gufo_install_variant() {
   strix_warn_swap
 
   # ── 2. What still needs downloading? ─────────────────────────────────────
+  #
+  # The aperture question goes first, before a single byte, because the failure
+  # it is guarding is the most expensive one this repo has produced: a 130 GB
+  # checkpoint that loads halfway and dies, hours and one full download later.
+  #
+  # It warns and does not refuse, and the reason is the ceiling itself. The two
+  # kernel knobs encode the same intention, and a box that only got one of them
+  # written reports the other subsystem's default — 62.53 GiB against an intended
+  # 120 on the box this was measured on, which is a fact about how that box was
+  # tuned and not a fact about the configuration. Refusing that box's number as
+  # though it were a limit would reject configurations that work, which is the
+  # same class of defect as the flag that never existed. The verdict is printed
+  # with its source so the reader can tell which of the two they are being told
+  # about; --check is the place that exits non-zero over it, because --check
+  # commits nothing to the filesystem while this path does.
+  step "Checking this configuration against the aperture"
+  local gu_state gu_resident gu_verdict=0
+  gu_state="$(gufo_variant_get "$v" state_kib_per_token)"
+  gu_resident="$(gufo_variant_get "$v" resident_gib)"
+  strix_status_aperture "$GUFO_SESSIONS" "$GUFO_CONTEXT_WINDOW" "$gu_resident" "$gu_state" \
+    || gu_verdict=$?
+  if [[ "$gu_verdict" == "1" ]]; then
+    warn "this configuration is over the aperture ceiling printed above — ${GUFO_SESSIONS} session(s)"
+    warn "x ${GUFO_CONTEXT_WINDOW} tokens plus $(gufo_variant_get "$v" resident_gib) GiB resident."
+    warn "This is a warning, not a refusal: the ceiling is what this box reported, and a box"
+    warn "with only amdgpu.gttsize= set reports its tuning default. If the ceiling is right,"
+    warn "the load will fail after the download; lower --sessions/--context or write both"
+    warn "kernel knobs (tasks/setup-strix-halo-tuning.sh) and reboot first."
+  fi
+
   step "Resolving what still needs downloading"
   GUFO_REQUIRED_PATTERNS=("$GUFO_SHARD_PATTERN" "$GUFO_MMPROJ_PATTERN")
   if [[ -r "${PROJECT_DIR}/gufo-prepare.sh" ]] \

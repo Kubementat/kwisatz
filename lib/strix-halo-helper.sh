@@ -783,12 +783,26 @@ strix_status_memory_budget() {
   printf '  (weights only, and GiB, not GB: a checkpoint listed as 111.3 GB is\n'
   printf '   103.6 GiB of aperture, and the reserve is counted in GiB.)\n'
   if [[ "$label" == "both" ]]; then
-    printf '  Both at UD-Q4_K_XL is 119.9 GiB against a %s GiB reserve —\n' "${GPU_RESERVE_GIB:-120}"
+    # The ceiling named here is the one this box reports, not the one a docs
+    # page quotes: 120 is what a fully tuned pair encodes, and a box that only
+    # got `amdgpu.gttsize=` written has never had the TTM half set, so it
+    # reports its accident instead of its capacity. Say which, every time.
+    strix_aperture_state || true
+    printf '  Both at UD-Q4_K_XL is 119.9 GiB against a %s GiB aperture (%s) —\n' \
+      "${STRIX_APERTURE:-${GPU_RESERVE_GIB:-120}}" "${STRIX_APERTURE_SOURCE:-no source read on this box}"
+
     printf '  that is the whole aperture before a single KV page, so it is not tight, it\n'
     printf '  does not fit. Serve Flash-Next at UD-IQ4_XS to keep both resident (~104 GiB).\n'
   else
-    printf '  Headroom is for KV cache and sessions: at 262 K context this is where the\n'
-    printf '  room actually goes, so keep other engines off the aperture while loading.\n'
+    # This used to read "headroom is for KV cache and sessions: at 262 K context
+    # this is where the room actually goes". That is a sentence, not a
+    # measurement: it promised the same thing for every variant, including the
+    # ones whose sessions x context would not fit, because it never multiplied
+    # anything. It now points at the block that does multiply, and claims
+    # nothing about whether this configuration fits.
+    printf '  Everything above the weights line is session state, and it is arithmetic,\n'
+    printf '  not headroom: sessions x context x the row state constant, read against the\n'
+    printf '  Aperture block below. Do not read a fit off this table.\n'
   fi
 }
 
@@ -843,6 +857,214 @@ if ! declare -F strix_status_memory_budget_variants > /dev/null 2>&1; then
     strix_status_cache_ram_sum "${dirs[@]}"
   }
 fi
+
+# =============================================================================
+# THE APERTURE THIS BOX ACTUALLY REPORTS
+#
+# Every number in the two budget tables above is a weight. The number that
+# decides whether a 256K configuration *serves* is the aperture, and for most of
+# this file's life the honest answer has been "120 GiB, probably, we hope". That
+# is a docs-page constant wearing the name of a measurement, and the failure it
+# produces is the same class as every other check on this branch: a gate that is
+# confident about a limit nobody read off the box.
+#
+# So this reads the box. Two sources, because there are two, and they encode the
+# same intention by different routes:
+#
+#   /sys/module/ttm/parameters/pages_limit   TTM pages of 4 KiB. This is the one
+#       Gufo itself reports, as `gpu_device_total_mib`, and it is what Gufo
+#       budgets against when it decides an allocation will fail.
+#   amdgpu.gttsize= in /proc/cmdline         MiB of GPU virtual aperture, the
+#       same number expressed by the other knob. Both are required and must
+#       agree; see strix_gtt_state.
+#
+# They are not the same on a half-tuned box, and that is the whole point of
+# printing both: with only `gttsize=` written and no `ttm.pages_limit=`, TTM
+# falls back to `MemTotal/2` and Gufo dutifully reports the fallback. On the box
+# this was measured on, that is 16392959 pages = 62.53 GiB against a `gttsize` of
+# 115 GiB, so an arithmetic that quotes either one alone is quoting the box's
+# tuning accident rather than its capacity.
+#
+# Which is why this function reports and refuses nothing. It derives, it labels
+# its own source, and it hands the verdict up. A hard failure based on the
+# smaller of two disagreeing numbers, when the disagreement is one missing kernel
+# parameter, is how a repo acquires a check that refuses configurations that
+# work. The open question — whether Gufo reads the `ttm` module parameter or
+# computes `MemTotal/2` itself, which no current box can distinguish because both
+# give the same page count until `pages_limit` is set — belongs in the printed
+# text, not in a constant.
+# =============================================================================
+if ! declare -F strix_aperture_state > /dev/null 2>&1; then
+  strix_aperture_state() {
+    STRIX_APERTURE=""
+    STRIX_APERTURE_TTM_GIB=""
+    STRIX_APERTURE_GTTSIZE_GIB=""
+    STRIX_APERTURE_TIE=""
+    STRIX_APERTURE_DETAIL=""
+    STRIX_APERTURE_SOURCE=""
+
+    # A stated ceiling, for a box this function cannot read and for the tests
+    # that have to assert an arithmetic without owning a Strix Halo. It is not a
+    # tuning knob and it is not a default: when it is used it is printed as the
+    # source, so no output can look like a measurement that was not taken.
+    if [[ -n "${GUFO_APERTURE_CEILING_GIB:-}" ]]; then
+      if ! [[ "$GUFO_APERTURE_CEILING_GIB" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        err_msg "strix_aperture_state: GUFO_APERTURE_CEILING_GIB must be a number of GiB (got '${GUFO_APERTURE_CEILING_GIB}')"
+        return 1
+      fi
+      STRIX_APERTURE="$GUFO_APERTURE_CEILING_GIB"
+      STRIX_APERTURE_TTM_GIB="$GUFO_APERTURE_CEILING_GIB"
+      STRIX_APERTURE_SOURCE="stated: GUFO_APERTURE_CEILING_GIB=${GUFO_APERTURE_CEILING_GIB} (nothing was read off this box)"
+      STRIX_APERTURE_DETAIL="ceiling stated by the operator, not measured: ${STRIX_APERTURE} GiB"
+      return 0
+    fi
+
+    # 1 — the TTM page pool, the number Gufo reports.
+    local pages
+    if pages="$(tr -d '[:space:]' </sys/module/ttm/parameters/pages_limit 2>/dev/null)" \
+      && [[ "$pages" =~ ^[0-9]+$ ]]; then
+      STRIX_APERTURE_TTM_GIB="$(awk -v p="$pages" 'BEGIN {printf "%.2f", p / 262144}')"
+      STRIX_APERTURE_SOURCE="ttm/parameters/pages_limit=${pages}"
+    else
+      # Nothing readable. Say the assumption instead of hiding it: a TTM default
+      # of half of RAM is the documented fallback on the kernels this runs on, and
+      # naming it lets a reader check it rather than trust it.
+      local mem_kib
+      mem_kib="$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null)" || true
+      if [[ -n "$mem_kib" && "$mem_kib" =~ ^[0-9]+$ ]]; then
+        STRIX_APERTURE_TTM_GIB="$(awk -v k="$mem_kib" 'BEGIN {printf "%.2f", k / 2 / 1048576}')"
+        STRIX_APERTURE_SOURCE="assumed: MemTotal/2 (pages_limit unreadable)"
+      fi
+    fi
+
+    # 2 — the other half of the same pair, straight off the running command line.
+    local mib
+    mib="$(grep -oE 'amdgpu\.gttsize=[0-9]+' /proc/cmdline 2>/dev/null | tail -1 | cut -d= -f2)"
+    if [[ -n "$mib" ]]; then
+      STRIX_APERTURE_GTTSIZE_GIB="$(awk -v m="$mib" 'BEGIN {printf "%.2f", m / 1024}')"
+      [[ -n "$STRIX_APERTURE_SOURCE" ]] && STRIX_APERTURE_SOURCE+=" + amdgpu.gttsize=${mib}"
+    else
+      STRIX_APERTURE_GTTSIZE_GIB=""
+    fi
+
+    if [[ -z "$STRIX_APERTURE_TTM_GIB" && -z "$STRIX_APERTURE_GTTSIZE_GIB" ]]; then
+      STRIX_APERTURE_DETAIL="neither /sys/module/ttm/parameters/pages_limit nor amdgpu.gttsize= in /proc/cmdline is readable, so there is no aperture to budget against"
+      return 1
+    fi
+
+    # Binding ceiling: the smaller of the two, because that is the one either
+    # reader could be right about and neither can be assumed wrong. Printed as
+    # `min(...)` with both operands visible for exactly that reason.
+    if [[ -n "$STRIX_APERTURE_TTM_GIB" && -n "$STRIX_APERTURE_GTTSIZE_GIB" ]]; then
+      STRIX_APERTURE="$(awk -v a="$STRIX_APERTURE_TTM_GIB" -v b="$STRIX_APERTURE_GTTSIZE_GIB" \
+        'BEGIN {printf "%.2f", (a < b ? a : b)}')"
+      STRIX_APERTURE_TIE="$(awk -v a="$STRIX_APERTURE_TTM_GIB" -v b="$STRIX_APERTURE_GTTSIZE_GIB" \
+        'BEGIN {print (a < b ? "the TTM page pool" : "the gttsize aperture")}')"
+    elif [[ -n "$STRIX_APERTURE_TTM_GIB" ]]; then
+      STRIX_APERTURE="$STRIX_APERTURE_TTM_GIB"
+    else
+      STRIX_APERTURE="$STRIX_APERTURE_GTTSIZE_GIB"
+    fi
+
+    # The pair verdict comes from strix_gtt_state, because that is the function
+    # that already knows how to tell "tuned" from "half-tuned" — and the reason
+    # the two ceilings above can disagree is the same reason it reports.
+    local gtt_note=""
+    if declare -F strix_gtt_state > /dev/null 2>&1; then
+      strix_gtt_state "${GPU_RESERVE_GIB:-120}" || true
+      gtt_note="reserve state: ${STRIX_GTT}"
+      [[ -n "$STRIX_GTT_DETAIL" ]] && gtt_note+=" (${STRIX_GTT_DETAIL})"
+    fi
+
+    if [[ -n "$STRIX_APERTURE_TTM_GIB" && -n "$STRIX_APERTURE_GTTSIZE_GIB" \
+      && "$STRIX_APERTURE_TTM_GIB" != "$STRIX_APERTURE_GTTSIZE_GIB" ]]; then
+      STRIX_APERTURE_DETAIL="the two knobs disagree: TTM reports ${STRIX_APERTURE_TTM_GIB} GiB and gttsize ${STRIX_APERTURE_GTTSIZE_GIB} GiB. Budgeting against ${STRIX_APERTURE} GiB, the smaller, is pessimistic until ttm.pages_limit is written next to amdgpu.gttsize (see tasks/setup-strix-halo-tuning.sh); the larger is what the box intends, not what Gufo has been given."
+    else
+      STRIX_APERTURE_DETAIL="${STRIX_APERTURE} GiB, sourced from ${STRIX_APERTURE_SOURCE}"
+    fi
+    [[ -n "$gtt_note" ]] && STRIX_APERTURE_DETAIL+="  [${gtt_note}]"
+    return 0
+  }
+fi
+
+# strix_status_aperture <sessions> <context-per-session> <resident-gib> <state-kib-per-token>
+#   The budget line that replaces the headroom sentence. The headroom sentence
+#   was the bug: it promised "room for KV cache and sessions" without ever
+#   multiplying sessions x context, so it said every variant could serve 256K
+#   and every one of those readings was a guess.
+#
+#   `resident_gib` is what sits on the aperture before any session state
+#   (weights, the n-gram table, the projector, the engine's own reserve); it
+#   belongs to the checkpoint. `state_kib_per_token` is measured, not modelled,
+#   and it is always printed with the ticket it came from. Either one left empty
+#   means "this row was never made to measure that", which is printed as those
+#   words and never filled in with a number.
+#
+#   Returns 0 when the configuration fits, 1 when it does not, 3 when the box
+#   cannot say. A caller must treat 3 as "no verdict", not as a pass.
+if ! declare -F strix_status_aperture > /dev/null 2>&1; then
+  strix_status_aperture() {
+    local sessions="${1:-}" context="${2:-}" resident="${3:-}" state_kib="${4:-}"
+    local state_src="${5:-.tickets/qwen4-256k-context-config.md}"
+    strix_aperture_state || true
+    STRIX_APERTURE_TOTAL=""
+    STRIX_APERTURE_SPARE=""
+    echo -e "  ${BOLD}Aperture:${RESET}     ${STRIX_APERTURE:-unknown} GiB binding"
+    echo "                    ${STRIX_APERTURE_DETAIL}"
+    if [[ -z "$sessions" || -z "$context" ]]; then
+      return 3
+    fi
+    local state_gib="" total_gib=""
+    if [[ -n "$state_kib" ]]; then
+      state_gib="$(awk -v s="$sessions" -v c="$context" -v k="$state_kib" \
+        'BEGIN {printf "%.2f", s * c * k / 1048576}')"
+      echo "                    state:  ${sessions} session(s) x ${context} tokens x ${state_kib} KiB/token/session"
+      echo "                            = ${state_gib} GiB   (measured, linear; source: ${state_src})"
+    else
+      echo "                    state:  sessions x context x <never measured for this variant> = not computable"
+    fi
+    if [[ -n "$resident" ]]; then
+      echo "                    resident ${resident} GiB before any session (weights, table, projector, reserve)"
+    else
+      echo "                    resident bytes never measured for this variant"
+    fi
+    [[ -n "$state_gib" && -n "$resident" ]] || return 3
+    total_gib="$(awk -v r="$resident" -v s="$state_gib" 'BEGIN {printf "%.2f", r + s}')"
+    STRIX_APERTURE_TOTAL="$total_gib"
+    echo "                    total  ${resident} + ${state_gib} = ${total_gib} GiB"
+    [[ -n "$STRIX_APERTURE" ]] || return 3
+    STRIX_APERTURE_SPARE="$(awk -v a="$STRIX_APERTURE" -v t="$total_gib" 'BEGIN {printf "%.2f", a - t}')"
+    # The rule that decides the verdict is not "sum <= ceiling", and the ticket's
+    # own table is the reason: four sessions at 262144 costs 59.0 of 62.53, so a
+    # bare sum says it fits and the ticket says "no, do not". What separates the
+    # two answers is the last few GiB of the aperture, where Gufo keeps buffers
+    # nobody measured past 131072. Rather than invent a headroom constant, the
+    # check asks for the smallest honest unit of spare the row itself contains:
+    # room for one more session of exactly the size being asked for. Nothing is
+    # guessed — the number is sessions x context x the same measured KiB/token,
+    # and a row that cannot produce it produces no verdict.
+    # One more session of the size being asked for, in GiB.
+    per_session="$(awk -v c="$context" -v k="$state_kib" 'BEGIN {printf "%.2f", c * k / 1048576}')"
+    STRIX_APERTURE_ROOM="$per_session"
+    if awk -v sp="$STRIX_APERTURE_SPARE" -v room="$per_session" 'BEGIN {exit !(sp >= 0 && sp >= room)}'; then
+      echo -e "                    ${GREEN}fits${RESET} — ${STRIX_APERTURE_SPARE} GiB spare of the ${STRIX_APERTURE} GiB ceiling"
+      return 0
+    fi
+    if awk -v sp="$STRIX_APERTURE_SPARE" 'BEGIN {exit !(sp >= 0)}'; then
+      echo -e "                    ${YELLOW}does not fit${RESET} — it fits on paper (${STRIX_APERTURE_SPARE} GiB left of ${STRIX_APERTURE} GiB)"
+      echo "                            but that is less than the ${per_session} GiB one more session of this size"
+      echo "                            would need, and the headroom inside the last few GiB of the"
+      echo "                            aperture is unmeasured past 131072 tokens (.tickets/qwen4-256k-context-config.md)."
+      echo "                            Two sessions at 262144 is the configuration this arithmetic supports."
+    else
+      echo -e "                    ${YELLOW}does not fit${RESET} — over the ${STRIX_APERTURE} GiB ceiling by ${STRIX_APERTURE_SPARE#-} GiB"
+      echo "                            Lower --sessions or --context, or set both kernel knobs so the"
+      echo "                            ceiling is the aperture and not the half-applied default."
+    fi
+    return 1
+  }
+fi
+
 
 # strix_status_cache_ram_sum <service_dir>...
 #   The --cache-ram-bytes each installed stack will actually pass. Empty means

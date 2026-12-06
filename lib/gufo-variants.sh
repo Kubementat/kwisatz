@@ -69,6 +69,24 @@
 #                     which is a huge number on some models and is
 #                     preallocated per session by --sessions.
 #   sessions          --sessions
+#   state_kib_per_token
+#                     Measured engine state, in KiB, per token of context PER
+#                     SESSION, not per model: the row is what --check multiplies
+#                     and the only place the number is written. 23.4 KiB is
+#                     measured and linear on qwen4-35b-a3b and reproduces
+#                     upstream's 5.85 GiB for a 262144-token session exactly
+#                     (.tickets/qwen4-256k-context-config.md). Empty means this
+#                     checkpoint was never made to measure it, and the budget
+#                     arithmetic then says so rather than borrowing qwen4's
+#                     number — a state constant copied across model lines is a
+#                     measurement nobody has, and it fails by being confidently
+#                     wrong about a box.
+#   resident_gib      What is already on the GPU aperture before one session
+#                     state is allocated: weights plus the n-gram table plus the
+#                     projector plus the engine's own `state_reserved_bytes`, as
+#                     measured on this silicon. Not `weights_gb`, which is bytes
+#                     on disk. Not a formula. Empty means unmeasured, and the
+#                     --check line prints that instead of inventing a sum.
 #   cache_ram_bytes   --cache-ram-bytes for this stack when more than one Gufo
 #                     stack is installed on the box. Gufo's own default is
 #                     "half of free RAM, at most 32 GiB" per process, and with
@@ -139,6 +157,8 @@ declare -A GUFO_VARIANT_TABLE=(
   [qwen38-27b.spec_args]="--speculative dflash2"
   [qwen38-27b.context]="262144"
   [qwen38-27b.sessions]="1"
+  [qwen38-27b.state_kib_per_token]=""
+  [qwen38-27b.resident_gib]=""
   [qwen38-27b.cache_ram_bytes]="8589934592"
   [qwen38-27b.shm_size]="16g"
   [qwen38-27b.weights_gb]="17.6"
@@ -175,6 +195,8 @@ llama.cpp entry, so a client that normalises model names would land there."
   [qwen38-flash.spec_args]="--speculative mtp"
   [qwen38-flash.context]="262144"
   [qwen38-flash.sessions]="1"
+  [qwen38-flash.state_kib_per_token]=""
+  [qwen38-flash.resident_gib]=""
   [qwen38-flash.cache_ram_bytes]="4294967296"
   [qwen38-flash.shm_size]="16g"
   [qwen38-flash.weights_gb]="111.3"
@@ -211,6 +233,17 @@ the coexistence problem, not the coexistence bystander."
   [qwen4-35b-a3b.spec_args]="--speculative mtp"
   [qwen4-35b-a3b.context]="32768"
   [qwen4-35b-a3b.sessions]="2"
+  # The two numbers that make 256K a capacity question with a numeric answer.
+  # Both are measurements of this checkpoint on this silicon, not derived: 23.4
+  # KiB/token/session comes from the load report's linear state curve, and
+  # 36.1 GiB is 23.0 of shard 1 + 10.73 of the shard-2 table + 2.32 of mmproj
+  # and `state_reserved_bytes` added at the point Gufo counts them. Raising
+  # --context without raising nothing else moves the first term; raising
+  # --sessions moves it twice. The other two rows leave both blank because no
+  # box has been made to measure them, and --check prints that rather than
+  # borrowing these.
+  [qwen4-35b-a3b.state_kib_per_token]="23.4"
+  [qwen4-35b-a3b.resident_gib]="36.1"
   [qwen4-35b-a3b.cache_ram_bytes]="8589934592"
   [qwen4-35b-a3b.shm_size]="16g"
   [qwen4-35b-a3b.weights_gb]="36.2"
