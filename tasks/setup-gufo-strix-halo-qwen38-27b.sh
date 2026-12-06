@@ -64,8 +64,14 @@ if [[ -n "${GUFO_27B_MODEL_GB:-}" ]]; then
 fi
 # The sibling question is answered from the variant table now, so this name is
 # accepted and forwarded, and it adds a directory to look at rather than being
-# the only directory looked at.
-export STRIX_SIBLING_DIR="${STRIX_SIBLING_DIR:-/srv/gufo-qwen38-flash}"
+# the only directory looked at. It must NOT be defaulted to the table's own
+# sibling directory: the unified task already looks there, and naming it twice
+# makes --check list the same stack twice (`flash, qwen4, flash`). It stays the
+# lever for a stack that is not in the table, and STRIX_SIBLING_ENV — the name
+# both legacy scripts read for the .env inside that directory — is forwarded
+# with it instead of being silently dropped.
+export STRIX_SIBLING_DIR="${STRIX_SIBLING_DIR:-}"
+export STRIX_SIBLING_ENV="${STRIX_SIBLING_ENV:-}"
 
 if [[ -v GUFO_GPU_MEMORY_UTILIZATION && -n "${GUFO_GPU_MEMORY_UTILIZATION:-}" ]]; then
   warn "GUFO_GPU_MEMORY_UTILIZATION is set but no longer read: --gpu-memory-utilization is not a Gufo flag (the engine answers 'unexpected argument' and exits 2)."
@@ -124,7 +130,7 @@ ENVIRONMENT (every flag above has an env equivalent)
   GUFO_CACHE_DISK_STAGING_BYTES, GUFO_CACHE_RAM_BYTES, GUFO_IMAGE_GB,
   GPU_RESERVE_GIB (read here, written by setup-strix-halo-tuning),
   STRIX_MIN_RAM_GIB (the RAM floor, 120 GiB by default),
-  STRIX_ALLOW_UNTUNED, STRIX_HW_CHECK, STRIX_SIBLING_DIR, SKIP_SMOKE, FORCE
+  STRIX_ALLOW_UNTUNED, STRIX_HW_CHECK, STRIX_SIBLING_DIR, STRIX_SIBLING_ENV, SKIP_SMOKE, FORCE
 
   GUFO_GPU_MEMORY_UTILIZATION is no longer read — see the note above. It drove
   a flag the engine does not have, so leaving it set could only break a load.

@@ -271,6 +271,8 @@ ENVIRONMENT
     GUFO_CONTEXT_WINDOW, GUFO_MAX_TOKENS, GUFO_SESSIONS, GUFO_SHM_SIZE,
     GUFO_CACHE_DISK_STAGING_BYTES, GUFO_CACHE_RAM_BYTES, GUFO_IMAGE_GB,
     GUFO_ALIASES_OVERRIDE,
+    STRIX_SIBLING_DIR (adds a stack directory to the coexistence check),
+    STRIX_SIBLING_ENV (its .env, the legacy spelling of the same question),
     GPU_RESERVE_GIB (read here, written by setup-strix-halo-tuning.sh),
     STRIX_MIN_RAM_GIB (the RAM floor, 120 GiB by default),
     STRIX_ALLOW_UNTUNED, STRIX_HW_CHECK, STRIX_ENGINE_VERSION_PROBE,
@@ -628,17 +630,23 @@ gufo_variant_vars() {
   GUFO_ALIASES="${GUFO_ALIASES_OVERRIDE:-$(gufo_variant_get "$v" aliases)}"
 
   # The sibling question stops being "the other one": with three variants the
-  # honest answer is every Gufo stack on this box except this one. STRIX_SIBLING_DIR
-  # still adds a directory, for a stack that is not in the table.
+  # honest answer is every Gufo stack on this box except this one. The two
+  # legacy knobs still add a directory to that list — STRIX_SIBLING_DIR for
+  # some stack outside the table, STRIX_SIBLING_ENV for the exact .env both old
+  # scripts read — and neither may duplicate what the table already found, so
+  # both go through one add-if-new.
   GUFO_SIBLING_ENVS=()
   local sv sd
   for sv in $(gufo_variant_list); do
     if [[ "$sv" == "$v" ]]; then continue; fi
     sd="$(gufo_variant_get "$sv" dir)"
-    if [[ -f "${sd}/.env" ]]; then GUFO_SIBLING_ENVS+=("${sd}/.env"); fi
+    if [[ -f "${sd}/.env" ]]; then _gufo_sibling_add "${sd}/.env"; fi
   done
   if [[ -n "${STRIX_SIBLING_DIR:-}" && -f "${STRIX_SIBLING_DIR}/.env" ]]; then
-    GUFO_SIBLING_ENVS+=("${STRIX_SIBLING_DIR}/.env")
+    _gufo_sibling_add "${STRIX_SIBLING_DIR}/.env"
+  fi
+  if [[ -n "${STRIX_SIBLING_ENV:-}" && -f "${STRIX_SIBLING_ENV}" ]]; then
+    _gufo_sibling_add "$STRIX_SIBLING_ENV"
   fi
 
   # Coexistence, the part that is invisible until the second stack breaks.
@@ -691,6 +699,19 @@ _gufo_expand() {
   s="${s//\$\{GUFO_QUANT\}/${GUFO_QUANT:-}}"
   s="${s//\$\{GUFO_MODEL_REPO\}/${GUFO_MODEL_REPO:-}}"
   printf '%s\n' "$s"
+}
+
+# One sibling list, one rule: same file only once. Without this the two legacy
+# knobs that say "look at this stack too" each add a directory the variant table
+# already adds, and --check prints the same stack twice (`flash, qwen4, flash`).
+_gufo_sibling_add() {
+  local candidate="${1:-}" existing
+  [[ -n "$candidate" ]] || return 0
+  for existing in "${GUFO_SIBLING_ENVS[@]}"; do
+    if [[ "$existing" == "$candidate" ]]; then return 0; fi
+  done
+  GUFO_SIBLING_ENVS+=("$candidate")
+  return 0
 }
 
 # ── Validation of the FINAL values, after parsing and after the table ────────
