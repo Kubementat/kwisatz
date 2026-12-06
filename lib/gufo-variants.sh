@@ -231,11 +231,13 @@ engine rather than the model card. (1) Speculation is free here and costs
 2 GB elsewhere: the MTP head is a tensor in shard 1, and the built-in head
 measures faster than the MTP/*.gguf sidecar, so this variant downloads no
 draft file and the wrapper appends no --mtp-model. That is a serve-path
-property only: 'gufo bench' runs its own argv, takes no --sessions, no
---context and no --mmproj, and it resolves no row from this table, so the
-head is not built in for it either. Measuring MTP there means naming
-'--speculative mtp --mtp-model <shard 1>' yourself, and a bench run without
-that is a plain decode number. (2) The quants are not
+property only, for one reason and not the length of the flag list: gufo bench
+resolves nothing from this table, so a bench run is not this recipe and its
+numbers are not upstream's serve-path numbers. Naming speculation there means
+'--speculative mtp --mtp-model <shard 1>' by hand, and '--mtp-model' alone is
+a silent trap -- it prints drafted=0 accepted=0, benches plain AR, and does
+not warn, so an MTP column taken that way is AR numbers with an MTP label.
+(2) The quants are not
 all loadable. Gufo's probe accepts only a fixed set of expert tensor types,
 and the IQ-family checkpoints store the experts in a type it rejects — so a
 --quant below the Q4_K ladder is 25 GB spent to reach an error that never
