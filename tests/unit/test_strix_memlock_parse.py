@@ -40,9 +40,14 @@ SNIPPET = (
 
 
 def parse(line: str) -> subprocess.CompletedProcess:
-    """Ask the library to parse one `/proc/<pid>/limits` line, verbatim."""
+    """Ask the library to parse one `/proc/<pid>/limits` line, verbatim.
+
+    The line goes in as a positional argument, not interpolated into the command
+    string. Quoting a fixture that is deliberately whitespace-only is how this
+    file would mangle the very shapes it exists to check.
+    """
     return subprocess.run(
-        ["bash", "-c", f'{SNIPPET}strix_memlock_parse {line!r}'],
+        ["bash", "-c", f'{SNIPPET}strix_memlock_parse "$1"', "_", line],
         capture_output=True,
         text=True,
         env={"PATH": "/usr/bin:/bin", "STRIX_HW_CHECK": "warn"},
@@ -170,3 +175,31 @@ def test_a_misparse_cannot_look_like_success():
     """
     _, human = parsed("Max locked memory      8388608      8388608      bytes")
     assert human[-1].isalpha(), f"the unit resolved to a number again: {human!r}"
+
+
+# ── and it must fail quietly, not loudly ────────────────────────────────────
+
+
+@pytest.mark.parametrize("line", ["", "   ", "\t"])
+def test_an_unreadable_line_refuses_without_printing_an_awk_fatal(line: str):
+    """`--check` greps the limit with `|| true`, so no line arrives as `""`.
+
+    With NF 0, `$(NF-1)` is `$-1`, and gawk treats that as a fatal — it wrote
+    `attempt to access field -1` to stderr and exited 2. The verdict the
+    operator saw was still correct ("unreadable line, so no verdict"), but a
+    parser crash had arrived in the middle of `--check`'s own output, where it
+    reads like the check is broken rather than like dockerd's limits file is.
+
+    Refusing is right; printing is not. This asserts both halves, because the
+    return code alone is what the existing refusal test already proves and
+    never caught the crash. The shapes here are what a caller hands over when it
+    read nothing: the empty string, the padding of a line that was never there,
+    and a record that is only a tab.
+    """
+    out = parse(line)
+    assert out.returncode != 0, f"the parser answered a line there are no fields in: {line!r}"
+    assert not out.stdout, f"it printed something too: {out.stdout!r}"
+    assert "fatal" not in out.stderr.lower(), (
+        f"the parser crashed instead of refusing: {out.stderr!r}"
+    )
+    assert "awk" not in out.stderr.lower(), f"an awk diagnostic leaked: {out.stderr!r}"

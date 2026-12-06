@@ -615,9 +615,20 @@ strix_require_tuning() {
 #
 # The hard limit is the ceiling, not the soft one: raising the soft limit is the
 # container's own job, and it is the ceiling `--ulimit` is measured against.
+#
+# "A line it cannot answer" includes no line at all. `--check` greps the limit
+# out of /proc/<dockerd>/limits with `|| true`, so an unreadable or truncated
+# file arrives here as the empty string, where NF is 0 and `$(NF-1)` is `$-1`.
+# That is not an empty field, it is a fatal: gawk writes
+# `attempt to access field -1` to stderr and exits 2, which put a crash in the
+# middle of the check's output while the check itself printed an honest
+# "unreadable line". A parser asked to be quiet answers with a return code.
 strix_memlock_parse() {
   local line="${1:-}" value unit bytes
-  value="$(awk '{print $(NF-1)}' <<<"$line")"
+  # The `NF ?` is the whole fix: nothing is asked of a record with no fields,
+  # so the empty line comes back as "not answerable" through the numeric check
+  # below exactly like any other unparseable text, and prints nothing.
+  value="$(awk '{print (NF ? $(NF-1) : "")}' <<<"$line")"
   unit="$(awk '{print $NF}' <<<"$line")"
   if [[ "$value" == "unlimited" || "$value" == "infinity" ]]; then
     printf 'unlimited\tunlimited\n'
