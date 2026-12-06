@@ -187,7 +187,17 @@ env "${run_env[@]}" \
   # unpredictable cwd, docker on PATH (the harness stub here).
   (cd / && PATH="$SCRATCH/bin:$PATH" DOCKER_RUN_LOG="$SCRATCH/docker.argv" \
     bash "$dir/gufo-serve.sh" >"$SCRATCH/serve.stdout" 2>&1) || true
-  cat "$SCRATCH/docker.argv"
+  # An empty argv is the one failure mode that would otherwise hide inside a
+  # clean diff: the serve wrapper stops before exec'ing docker whenever the
+  # weights are missing, and two runs that both stopped there produce two empty
+  # sections and a diff that looks like proof. It is not — it is an absence of
+  # the thing being compared. Say so, and make the run non-zero (see --cache).
+  if [[ ! -s "$SCRATCH/docker.argv" ]]; then
+    echo "(EMPTY — $(basename "$dir")/gufo-serve.sh never reached docker; see $SCRATCH/serve.stdout. If you did not pass --cache, that is the reason: with no weights on disk the serve wrapper is not comparable, and this artifact proves nothing.)"
+    : >"$SCRATCH/serve-argv-missing"
+  else
+    cat "$SCRATCH/docker.argv"
+  fi
   echo
   echo "### models.yml entry"
   local_model="$(sed -n 's/^GUFO_MODEL_NAME=\("[^"]*\"\|[^ ]*\)$/\1/p' "$dir/.env" | head -1 | tr -d '"')"
@@ -199,3 +209,10 @@ env "${run_env[@]}" \
 # Normalise: the scratch prefix would make two runs differ for the wrong reason.
 sed -i "s|$SCRATCH|<SCRATCH>|g" "$SCRATCH/artifacts.txt"
 printf '%s\n' "$SCRATCH/artifacts.txt"
+# Fail, not print: an artifact set with no serve argv is not a comparison that
+# came out clean, and the whole point of this script is to be able to say that.
+if [[ -f "$SCRATCH/serve-argv-missing" ]]; then
+  echo "harness: no serve argv was captured — $SCRATCH/artifacts.txt has two sections, not three" >&2
+  echo "         Pass --cache so the weights exist, and re-run both trees." >&2
+  exit 1
+fi
