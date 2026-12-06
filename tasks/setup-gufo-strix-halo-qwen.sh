@@ -728,9 +728,17 @@ gufo_validate_variant() {
 
   # Context: 0 is "the model's native context", and on the wide-context models
   # that is a number --sessions then preallocates against. Never forward it.
+  #
+  # The sentence names the number this run actually uses. It used to quote
+  # GUFO_VARIANT_CONTEXT_DEFAULT, which is a *render* variable exported several
+  # hundred lines later, so the warning printed a guess and then rendered
+  # something else — the table getter here is the only honest source at this
+  # point in the code path.
+  local variant_context
+  variant_context="$(gufo_variant_get "$GUFO_VARIANT_NAME" context)"
   if [[ -z "$GUFO_CONTEXT_WINDOW" || "$GUFO_CONTEXT_WINDOW" == "0" ]]; then
-    warn "GUFO_CONTEXT_WINDOW='${GUFO_CONTEXT_WINDOW}' would mean native context; using the variant's ${GUFO_VARIANT_CONTEXT_DEFAULT:-32768}"
-    GUFO_CONTEXT_WINDOW="$(gufo_variant_get "$GUFO_VARIANT_NAME" context)"
+    warn "GUFO_CONTEXT_WINDOW='${GUFO_CONTEXT_WINDOW}' would mean native context; using the ${GUFO_TITLE} variant's ${variant_context} tokens (lib/gufo-variants.sh)"
+    GUFO_CONTEXT_WINDOW="$variant_context"
   fi
   [[ "$GUFO_CONTEXT_WINDOW" =~ ^[1-9][0-9]*$ ]] \
     || die "GUFO_CONTEXT_WINDOW must be a positive whole number of tokens (got '${GUFO_CONTEXT_WINDOW}')"
