@@ -580,7 +580,7 @@ if ! declare -F tensorfold_require_llama_swap_config_writable > /dev/null 2>&1; 
     if [[ -w "$config_file" || -w "$dir" ]]; then
       return 0
     fi
-    error "llama-swap config not writable: ${config_file} — fix ownership/permissions or run as a user with write access, then re-run (the same gate tasks/sync-models.py applies, e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing has been downloaded yet — this check runs before scripts/prepare.sh, and tensorfold_llama_swap_raise_health_timeout would have hit it only after the checkpoint download."
+    error "llama-swap config not writable: ${config_file} — one re-run of tasks/setup-llama-swap.sh converges its ownership (that file belongs to the user running the sync), or fix it by hand and re-run (the same gate tasks/sync-models.py applies, e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing has been downloaded yet — this check runs before scripts/prepare.sh, and tensorfold_llama_swap_raise_health_timeout would have hit it only after the checkpoint download."
   }
 fi
 
@@ -636,7 +636,7 @@ if ! declare -F tensorfold_llama_swap_raise_health_timeout > /dev/null 2>&1; the
     # covered the common case before the download — kept here as a defence, the
     # file could have been replaced in between.
     if [[ ! -w "$config_file" && ! -w "$(dirname "$config_file")" ]]; then
-      error "llama-swap config not writable: ${config_file} — fix ownership/permissions or run as a user with write access, then re-run (the same gate tasks/sync-models.py applies, e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing else in ${config_file} was touched."
+      error "llama-swap config not writable: ${config_file} — one re-run of tasks/setup-llama-swap.sh converges its ownership, or fix it by hand and re-run (the same gate tasks/sync-models.py applies, e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing else in ${config_file} was touched."
     fi
 
     local tmp
@@ -647,8 +647,11 @@ if ! declare -F tensorfold_llama_swap_raise_health_timeout > /dev/null 2>&1; the
       # Hand-written config without the key: add it at the top level.
       printf '\nhealthCheckTimeout: %s\n' "$need" >> "$tmp"
     fi
-    install -m 644 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" 2>/dev/null \
-      || sudo install -m 644 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" \
+    # Mode 600, not 644 — same reasoning as the strix twin: this rewrite is a
+    # task touching config.yaml outside the installer, and the file can carry
+    # apiKeys. Ownership follows the installer's rule (invoking user).
+    install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" 2>/dev/null \
+      || sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" \
       || error "cannot update ${config_file} — apply the change by hand and re-run: sudo sed -i 's/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/' ${config_file}"
 
     TENSORFOLD_HEALTH_TIMEOUT_BUMPED=1
@@ -1175,7 +1178,7 @@ if ! declare -F tensorfold_status_llama_swap_writable > /dev/null 2>&1; then
     elif [[ -w "$config" || -w "$dir" ]]; then
       echo -e "  ${BOLD}Config:${RESET}      ${GREEN}writable${RESET} (${config})"
     else
-      echo -e "  ${BOLD}Config:${RESET}      ${RED}read-only${RESET} (${config} — sudo chown $(id -un):$(id -gn) ${config})"
+      echo -e "  ${BOLD}Config:${RESET}      ${RED}read-only${RESET} (${config} — re-run tasks/setup-llama-swap.sh, or sudo chown $(id -un):$(id -gn) ${config})"
     fi
     return 0
   }

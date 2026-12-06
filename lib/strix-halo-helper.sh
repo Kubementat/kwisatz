@@ -1534,7 +1534,7 @@ if ! declare -F strix_require_llama_swap_config_writable > /dev/null 2>&1; then
     if [[ -w "$config_file" || -w "$dir" ]]; then
       return 0
     fi
-    err_msg "llama-swap config not writable: ${config_file} — fix ownership/permissions or run as a user with write access, then re-run (e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing has been downloaded yet: the weights are still upstream, which is the only reason this is cheap to say."
+    err_msg "llama-swap config not writable: ${config_file} — one re-run of tasks/setup-llama-swap.sh converges its ownership (that file belongs to the user running the sync), or fix it by hand and re-run: sudo chown $(id -un):$(id -gn) ${config_file}. Nothing has been downloaded yet: the weights are still upstream, which is the only reason this is cheap to say."
   }
 fi
 
@@ -1587,8 +1587,12 @@ if ! declare -F strix_llama_swap_raise_health_timeout > /dev/null 2>&1; then
     if ! grep -q "^healthCheckTimeout:" "$tmp"; then
       printf '\nhealthCheckTimeout: %s\n' "$need" >>"$tmp"
     fi
-    if ! install -m 644 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" 2>/dev/null \
-      && ! sudo install -m 644 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file"; then
+    # Mode 600, not 644: this rewrite is the one moment a task touches
+    # config.yaml outside the installer, and 644 would leave a file that can
+    # carry apiKeys world-readable afterwards. Ownership travels with the
+    # installer's rule (the invoking user); see tasks/setup-llama-swap.sh.
+    if ! install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" 2>/dev/null \
+      && ! sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file"; then
       err_msg "cannot update ${config_file} — apply it by hand and re-run: sudo sed -i 's/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/' ${config_file}"
       rm -f -- "$tmp"
       return 1
@@ -2519,7 +2523,7 @@ if ! declare -F strix_status_llama_swap_writable > /dev/null 2>&1; then
     elif [[ -w "$config" || -w "$(dirname "$config")" ]]; then
       echo -e "  ${BOLD}Config:${RESET}      ${GREEN}writable${RESET} (${config})"
     else
-      echo -e "  ${BOLD}Config:${RESET}      ${RED}read-only${RESET} (${config} — sudo chown $(id -un):$(id -gn) ${config})"
+      echo -e "  ${BOLD}Config:${RESET}      ${RED}read-only${RESET} (${config} — re-run tasks/setup-llama-swap.sh, or sudo chown $(id -un):$(id -gn) ${config})"
     fi
   }
 fi
