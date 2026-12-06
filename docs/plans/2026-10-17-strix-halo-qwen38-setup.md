@@ -155,12 +155,20 @@ The full drop-in line additionally carries `amd_iommu=off amdgpu.noretry=0 amdgp
 | Kernel | `uname -r` ≥ 6.18.9 (sorted compare) | error, remediation `setup-upstream-kernel.sh` / apt upgrade + reboot |
 | RAM | `MemTotal ≥ 125 GiB` | warn ("this recipe is sized for 128 GB") |
 | GPU reserve | `/proc/cmdline` `amdgpu.gttsize=`/`ttm.pages_limit=` both present **and** consistent, plus `mem_info_gtt_total` readable on the amdgpu-bound `cardN` (glob `card*`, never `card1` — the index is not stable) | error + "reboot required" if written-but-inactive |
-| Locked memory | dockerd's own `Max locked memory` (`/proc/$(pgrep -x dockerd)/limits`) | error with the exact `docker.service.d/` drop-in (restarting docker kills running stacks — say so) |
+| Locked memory | dockerd's own `Max locked memory` (`/proc/$(pgrep -x dockerd)/limits`) | error with the exact `docker.service.d/` drop-in (restarting docker kills running stacks — say so) — **superseded:** see the note under this table |
 | Devices | `/dev/kfd` + `/dev/dri/renderD*` exist | error |
 | Swap | `swapon --show` has no `zram*`; `vm.swappiness` ≤ 10 | warn |
 | Engine | `docker image inspect ${GUFO_IMAGE}@${DIGEST}` + `gufo diagnose` | present / missing (drives the download gate) |
 
 `--check` prints all of the above plus the memory budget and the llama-swap/catalog state; a non-Strix machine therefore degrades to one clear error line, like `tensorfold_require_dgx_spark` does.
+
+> **Superseded:** the *Locked memory* row above no longer describes shipped behaviour. Since
+> `8c83a7e` (*fix(strix): read dockerd's memlock limit from the right columns*) that probe is a
+> report and never a gate, it prints no drop-in and writes no unit file, because the first real
+> load proved the container's `--ulimit memlock=-1` produces `unlimited` inside the container
+> whatever dockerd runs under. The reasoning and the evidence are in
+> `.tickets/gufo-memlock-gate-false-positive.md`; this plan's text is kept as written because it
+> is the dated record of what was designed in October.
 
 ### 3.4 Serve flags the Gufo entry must get right (from the validated runs)
 
@@ -213,7 +221,7 @@ Header block: purpose (shared logic for the three Strix Halo tasks), usage (sour
 | `strix_require_kernel_and_ram` | Kernel ≥ 6.18.9 (error), RAM ≥ 125 GiB (warn) |
 | `strix_gtt_state` | Parses `/proc/cmdline` + `mem_info_gtt_total`; sets `STRIX_GTT=active\|inactive\|mismatched\|absent`, `STRIX_REBOOT_REQUIRED`, `STRIX_RESERVE_GIB_DETECTED`; one derived-vs-actual comparison helper so the "mismatched knobs" case is its own message |
 | `strix_require_tuning` | Calls the three above; when not active: `error` with the exact `GPU_RESERVE_GIB=… ./tasks/setup-strix-halo-tuning.sh && sudo update-grub && sudo reboot` and the `STRIX_ALLOW_UNTUNED=1` note. Called **before** the download gate. |
-| `strix_require_locked_memory` | dockerd memlock check + exact systemd drop-in remediation |
+| `strix_require_locked_memory` | dockerd memlock check + exact systemd drop-in remediation — **superseded by `8c83a7e`**; this is `strix_report_locked_memory` now, reported and not gated, no drop-in. See `.tickets/gufo-memlock-gate-false-positive.md` and the note under §3.3 |
 | `path_has_gguf_snapshot <dir> <file>…` | The GGUF-shaped analogue of `path_has_hf_snapshot`: the snapshot dir must contain *every* required `.gguf` (weights, sidecar, mmproj). Revision deliberately not part of the probe (a cache populated under another revision is still a finished download). |
 | `strix_resolve_pending_downloads` | Options `--model-label/--model-gb/--image-gb/--repo-dir/--required-from <script> --image-ref --hf-cache/--quiet`; presence first, `require_free_space` only for what is missing; sets `STRIX_NEEDS_MODEL`/`STRIX_NEEDS_IMAGE`/`STRIX_PENDING_GB`/`STRIX_PENDING`. The required-file list is read from the *wrapper* (`gufo-prepare.sh --list-files`), so there is exactly one list of weights in the tree (§5.2) |
 | `strix_pull_engine_image <ref>` | `docker pull --quiet` guarded by "already present"; converges offline when present |
