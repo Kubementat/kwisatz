@@ -58,6 +58,17 @@ REQUIRED_FILES=(
 # (the MTP head is inside the weights) contributes nothing here — and must not,
 # or `--list-files` would report a file that is never supposed to exist and the
 # gate would call a good cache incomplete.
+#
+# The disable below is not a fix-me. This line is not shell until envsubst has
+# had it: what lands here is the literal text of a $'repo\tpattern\tflag' entry,
+# written by the task from the variant's draft row, or nothing at all when the
+# variant has no draft file to fetch. The placeholder's job is to contribute
+# *array elements*, including the zero-element case. Quoting it would turn that
+# empty case into a one-element array holding the empty string, and `--list-files`
+# would then report a file name that is nothing. shellcheck can only read the
+# pre-render shape, so it is right about the file it is reading and wrong about
+# the file that runs.
+# shellcheck disable=SC2206  # rendered placeholder: expands to array elements, not to one word
 OPTIONAL_FILES=(
 ${GUFO_OPTIONAL_FILES_ENTRY}
 )

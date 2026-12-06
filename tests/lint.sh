@@ -33,6 +33,33 @@
 #
 # The full lint gate (shellcheck / yamllint / config-sync / CI) is planned in
 # ticket 20 (lint-gate-and-ci) and will extend this script in place.
+#
+# Guard 6 is the first piece of that gate that landed, and it exists because
+# nothing else here looks at shell: guards 1-3 read templates as text, and
+# `py_compile` says nothing about the .sh tree. A quoting regression on a changed
+# file could otherwise reach a branch that looks green.
+#
+#   6. Shellcheck over the shell this branch touched, warning severity and
+#      above. The base is the merge with `develop`, so the question asked is the
+#      diff's and not every line that already shipped. Committed, staged and
+#      still-untracked `.sh` files all count, because the first is what you are
+#      about to push and the last is what you are still writing. Info/style
+#      findings are deliberately not failures: SC2016 inside a single-quoted
+#      example string is the common case, it is real, and a gate that fails on
+#      it gets routed around rather than heeded. A file that must keep a
+#      warning-level finding says so with an inline `# shellcheck disable=` and
+#      the reason, the way the template placeholder at
+#      templates/gufo-strix-halo-qwen/gufo-prepare.sh:62 does.
+#
+# Knobs: `LINT_BASE=<rev>` overrides the diff base, `LINT_ALL_SHELL=1` ignores
+# the base and checks the whole tree.
+#
+# Usage:  bash tests/lint.sh
+# Exit:   0 = all guards pass, 1 = at least one guard failed, 2 = environment
+#         error (jq or yamllint missing, or shellcheck missing where guard 6
+#         has files to check). Guard 6 reports a skip instead of a fake pass
+#         when there is no `develop` to diff against.
+# Tolerates: none. Every check must pass before merge.
 # =============================================================================
 
 set -euo pipefail
@@ -128,6 +155,86 @@ if [[ "${missing}" -ne 0 ]]; then
   fail=1
 else
   echo "ok: every example-config key names an existing task entrypoint"
+fi
+
+# ── Guard 6: shellcheck over the shell this branch touched.
+# Warning severity and above, on the .sh files between `develop` and the working
+# tree. Everything about this guard is chosen so it cannot quietly become the
+# kind of check that reports nothing: the base is named in the output, the
+# severity is named, a missing shellcheck is an environment error rather than an
+# `ok`, and when it cannot tell the difference between "clean" and "did not
+# run" it says skip.
+sc_severity="warning"
+sc_bin="${SHELLCHECK:-shellcheck}"
+sc_files=""
+sc_base=""
+sc_base_label=""
+if [[ "${LINT_ALL_SHELL:-0}" == "1" ]]; then
+  sc_files="$(git ls-files '*.sh' | sort -u)"
+  sc_base_label="whole tree (LINT_ALL_SHELL=1)"
+else
+  sc_base="${LINT_BASE:-}"
+  if [[ -z "${sc_base}" ]]; then
+    for ref in develop origin/develop upstream/develop; do
+      if sc_base="$(git merge-base HEAD "${ref}" 2>/dev/null)" && [[ -n "${sc_base}" ]]; then
+        sc_base_label="merge-base with ${ref}"
+        break
+      fi
+      sc_base=""
+    done
+  else
+    sc_base_label="LINT_BASE"
+  fi
+  if [[ -n "${sc_base}" ]]; then
+    # Committed changes, staged changes, and files that are not in git yet: the
+    # last of those is the one that would otherwise be checked for the first
+    # time after it is merged.
+    sc_files="$(
+      { git diff --name-only "${sc_base}" -- '*.sh'
+        git diff --name-only --cached --diff-filter=ACMR HEAD -- '*.sh'
+        git ls-files --others --exclude-standard -- '*.sh'; } 2>/dev/null | sort -u
+    )"
+  else
+    sc_base_label=""
+  fi
+fi
+
+if [[ -z "${sc_files}" && "${LINT_ALL_SHELL:-0}" != "1" && -z "${sc_base_label:-}" ]]; then
+  echo "skip: guard 6 (shellcheck) — nothing to diff against; set LINT_BASE or LINT_ALL_SHELL=1"
+elif [[ -z "${sc_files}" ]]; then
+  echo "ok: guard 6 (shellcheck) — no .sh changed, nothing to check"
+elif ! command -v "${sc_bin}" >/dev/null 2>&1; then
+  echo "FAIL: guard 6 cannot run — shellcheck is not installed and there are"
+  echo "      ${sc_files//$'\n'/ } .sh files to check (apt install shellcheck)"
+  echo "      A missing linter is an environment error, not a reason to report ok."
+  exit 2
+else
+  sc_bad=0
+  sc_checked=0
+  sc_report=""
+  while IFS= read -r f; do
+    [[ -n "${f}" && -f "${f}" ]] || continue
+    sc_checked=$((sc_checked + 1))
+    # `|| true`: shellcheck exits 1 when it finds something, and that finding is
+    # the whole answer this guard is after, not an error to die on.
+    sc_out="$(${sc_bin} --severity="${sc_severity}" -f gcc "${f}" 2>&1 || true)"
+    if [[ -n "${sc_out}" ]]; then
+      sc_bad=1
+      sc_count="$(printf '%s\n' "${sc_out}" | grep -c 'SC[0-9]\+\|^Error' || true)"
+      sc_report+="  ${f} (${sc_count} finding(s)):"$'\n'
+      sc_report+="$(printf '%s\n' "${sc_out}" | sed '/^$/d;s/^/      /')"$'\n'
+    fi
+  done <<<"${sc_files}"
+  if [[ "${sc_bad}" -ne 0 ]]; then
+    echo "FAIL: guard 6 — shellcheck >= ${sc_severity} on ${sc_checked} changed .sh file(s)"
+    echo "      (base: ${sc_base_label})"
+    printf '%s' "${sc_report}"
+    echo "      Fix the finding, or keep it deliberately with an inline"
+    echo "      '# shellcheck disable=SC…' plus a line saying why."
+    fail=1
+  else
+    echo "ok: guard 6 (shellcheck ${sc_severity}+) — ${sc_checked} changed .sh file(s) clean (base: ${sc_base_label})"
+  fi
 fi
 
 if [[ "${fail}" -ne 0 ]]; then
