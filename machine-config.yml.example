@@ -165,39 +165,55 @@ scripts:
     # Requires AMD gfx1151 hardware; the reboot is NOT automatic — expect
     # "written, not active" until the box has rebooted once.
     args: []
-  setup-gufo-strix-halo-qwen38-flash:
+  # One task, one template set, three variants: `--variant` names the row of
+  # the table in lib/gufo-variants.sh, and the row is where the checkpoint,
+  # port, context, sessions and speculation recipe come from. The two per-stack
+  # scripts (setup-gufo-strix-halo-qwen38-flash.sh, ...-27b.sh) still exist and
+  # forward here with their old env names translated, so an existing install
+  # keeps working unchanged.
+  setup-gufo-strix-halo-qwen:
     enabled: false
-    description: Qwen3.8 Flash Next on AMD Strix Halo (Gufo, via llama-swap)
+    description: Qwen on AMD Strix Halo via Gufo, selected with --variant (llama-swap)
     env:
-      GUFO_FLASH_PORT: '8901'
-      # GUFO_FLASH_HEALTH_TIMEOUT: '1800'   # first load reads ~115 GB
-      # GUFO_QUANT: 'UD-Q4_K_XL'             # UD-IQ4_XS (~94 GB) if memory is
-      #                                     # the issue
-      # GUFO_SPEC_ARGS: '--speculative mtp'  # backend only — the wrapper appends
-      #                                     # --mtp-model with the cached path
-      # GUFO_MODEL_REVISION: ''             # empty = current main (recorded, not pinned)
+      GUFO_PORT: '8901'          # the variant's own default is used when unset
+      # GUFO_HEALTH_TIMEOUT: '1800'         # seconds a first load may take;
+      #                                     # per variant (1800 for Flash-Next,
+      #                                     # which reads ~115 GB, 600 for 27B)
+      # GUFO_QUANT: 'UD-Q4_K_XL'            # the variant's default; a variant
+      #                                     # that declares what the engine can
+      #                                     # load rejects the others here
+      # GUFO_SPEC_ARGS: '--speculative mtp' # backend flag only — the wrapper
+      #                                     # appends the draft path. Empty =
+      #                                     # no speculation
+      # GUFO_CACHE_RAM_BYTES: ''            # empty = the engine's rule (half of
+      #                                     # free RAM, max 32 GiB). The task
+      #                                     # writes its own number when another
+      #                                     # Gufo stack is installed; `off`
+      #                                     # disables the RAM prompt cache
+      # GUFO_MODEL_REVISION: ''             # empty = current upstream (recorded, not pinned)
       # GPU_RESERVE_GIB: '120'              # read-only here: written by the tuning task
-      # STRIX_FLASH_MIN_FREE_GB: '120'
+      # STRIX_SIBLING_DIR: ''               # a Gufo stack outside the variant
+      #                                     # table, for the coexistence checks
     # requires AMD Strix Halo, kernel >= 6.18.9, ~125 GiB RAM, setup-docker,
-    # setup-llama-swap and a rebooted setup-strix-halo-tuning; ~120 GB free
-    # disk for a cold install (checked only for what is still missing).
-    # Do not enable together with the TensorFold/Spark entries.
-    args: []
-  setup-gufo-strix-halo-qwen38-27b:
-    enabled: false
-    description: Qwen3.8-27B on AMD Strix Halo (Gufo, via llama-swap)
-    env:
-      GUFO_27B_PORT: '8902'
-      # GUFO_27B_HEALTH_TIMEOUT: '600'
-      # GUFO_QUANT: 'UD-Q4_K_XL'
-      # GUFO_SPEC_ARGS: '--speculative dflash2'  # backend only — the wrapper
-      #                                     # appends --dflash-model; empty off
-      # GUFO_27B_MIN_FREE_GB: '45'
-    # same prerequisites as the Flash-Next task, ~45 GB free disk. Both Strix
-    # stacks fit on one 128 GiB box, but both at UD-Q4_K_XL is 119.9 GiB of
-    # weights against a 120 GiB aperture — install Flash-Next at UD-IQ4_XS to
-    # keep both resident, otherwise load one at a time through llama-swap.
-    args: []
+    # setup-llama-swap and a rebooted setup-strix-halo-tuning. Disk: ~120 GB for
+    # Flash-Next, ~45 GB for the 27B, ~130 GB for Qwen4-35B-A3B, counted only
+    # for what is still missing. Do not enable together with the
+    # TensorFold/Spark entries.
+    args: ['--variant', 'qwen38-flash']
+  # The other two rows of the same table, for a box that serves them too: the
+  # same task, a different --variant, and a different port because the host
+  # network has no room for two engines on one port (8901 Flash-Next, 8902 the
+  # 27B, 8903 Qwen4-35B-A3B).
+  #   args: ['--variant', 'qwen38-27b']        # ~45 GB free disk
+  #   args: ['--variant', 'qwen4-35b-a3b']     # ~130 GB free disk, needs Gufo 0.40.0
+  # All three at once: `args: ['--variant', 'all']`, which converges them
+  # sequentially, cheapest checkpoint first.
+  #
+  # Two stacks resident is where the arithmetic stops being obvious: both at
+  # UD-Q4_K_XL is 119.9 GiB of weights against a 120 GiB aperture, so install
+  # Flash-Next at UD-IQ4_XS to keep both, and remember that Gufo sizes its RAM
+  # prompt cache per process. --check prints what is installed and what the
+  # budgets sum to.
   setup-colqwen:
     enabled: false
     description: Generate ColQwen2.5 embedding-service project (build manually)

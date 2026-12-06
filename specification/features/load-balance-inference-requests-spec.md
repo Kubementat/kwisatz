@@ -184,7 +184,7 @@ Relevant repo files:
 - `tasks/setup-llama-swap.sh`, `templates/llama-swap/config.yaml` (`apiKeys` and `peers` are
   commented out; `LLAMA_SWAP_LISTEN_ADDR` defaults to `0.0.0.0:9292`)
 - `templates/tensorfold-spark-qwen38-flash/{models-entry.yml,serve.env}`
-- `templates/gufo-strix-halo-qwen38-flash/{models-entry.yml,serve.env}`
+- `templates/gufo-strix-halo-qwen/{models-entry.yml,serve.env}`
 - `tasks/sync-models.py`, `sync_models/agents/{pi,opencode}.py`, `models.yml.example`
 - `tasks/configure-firewall.sh` (`FIREWALL_EXTRA_PORTS` only; no source CIDRs)
 - `templates/monitoring/prometheus.yml` (Docker SD by label; llama-swap is systemd, so it is
@@ -1164,7 +1164,7 @@ Accessed 2026-11-02.
   <https://github.com/chaifeng/ufw-docker> and
   <https://docs.docker.com/engine/network/packet-filtering-firewalls/>
 - Repo sources: `tasks/setup-llama-swap.sh`, `templates/llama-swap/config.yaml`,
-  `templates/tensorfold-spark-qwen38-flash/*`, `templates/gufo-strix-halo-qwen38-flash/*`,
+  `templates/tensorfold-spark-qwen38-flash/*`, `templates/gufo-strix-halo-qwen/*`,
   `tasks/sync-models.py`, `sync_models/agents/*`, `models.yml.example`,
   `tasks/configure-firewall.sh`, `templates/monitoring/prometheus.yml`,
   `templates/hermes/hermes-egress.nwfilter.xml`, `tasks/setup-hermes.sh`, `lib/helpers.sh`,

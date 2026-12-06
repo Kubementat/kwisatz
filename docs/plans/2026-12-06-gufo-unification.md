@@ -198,3 +198,41 @@ MINOR. New `tasks/` script + new config option; the removal of
 `GUFO_GPU_MEMORY_UTILIZATION` is a documented lever going away, which is a
 `machine-config.yml`-visible behaviour change but not a key rename. Tag + `VERSION`
 move together when released, per the repo rule.
+
+## Implementation status (2026-12-06)
+
+Landed on this branch. What the verification actually showed, because
+"renders identically" is the claim most likely to be quietly false:
+
+- **Renders.** Both legacy variants were rendered by their `HEAD` scripts and by
+  the unified task into the same layout, then diffed. `gufo-prepare.sh`
+  `--list-files` output is byte-identical for both, and `.env` differs in exactly
+  four owned keys and nothing else: `GUFO_GPU_MEMORY_UTILIZATION` gone (D6),
+  `GUFO_CONTEXT_LENGTH=""` and `GUFO_CACHE_RAM_BYTES=""` added (empty, so the
+  engine's own rule applies — the same behaviour as before, named instead of
+  assumed), `GUFO_VARIANT=` added as a label. The catalog entry parses to the same
+  mapping with the same aliases; only the comments and paths differ.
+- **Differences that are the design, not drift.** `--context 0` now falls back to
+  the variant's number out loud; the cache flags and the mmproj probe were added
+  (they were absent or hardcoded before); `GUFO_SPEC_ARGS` with no draft row emits
+  the backend flag without a path (the `qwen4-35b-a3b` recipe) where the old
+  wrapper would have failed to find a file.
+- **Behaviour.** `--variant` is required (the old scripts default to their row);
+  `--state-dir` does not follow `--dir` (the legacy resolution order, kept so a
+  `--dir` change cannot orphan `.state` and silently re-download); `--quant` on a
+  row that declares its accepted quantisations dies in the gate before the
+  download, which is what a 130 GB checkpoint demands.
+- **Qwen4-35B-A3B.** Verified against a synthetic cache: `--list-files` lists the
+  shard pattern and `mmproj-BF16.gguf`, `--check` proves the shard set is complete,
+  and `GUFO_DRY_RUN=1 bash gufo-serve.sh` prints
+  `serve llm --host … --port 8903 --model …-00001-of-00002.gguf
+  --served-model-name qwen4-35b-a3b-gufo --context 32768 --sessions 2
+  --mmproj …/mmproj-BF16.gguf --speculative mtp`, i.e. upstream's recipe with the
+  built-in head and no `--gpu-memory-utilization` anywhere.
+- **Pin.** `gufo` moved to 0.40.0 / `sha256:5879bce86eaf…afec`, verified against a
+  local `docker images --digests`, not from the model card.
+- **Not covered here:** no real download or load happened on this branch (that is
+  the plan's own risk note), and `tests/unit/test_cli_commands.py::
+  test_doctor_turns_a_shared_port_into_a_to_fix_item` fails on this machine
+  because a live container named `buzz` publishes 127.0.0.1:8080 while the test
+  asserts exactly one port item. It is the test reading the box, not the change.
