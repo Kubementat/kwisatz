@@ -159,8 +159,23 @@ DIR_SET=0
 STATE_SET=0
 PORT_OVERRIDE="${GUFO_PORT:-}"
 HT_OVERRIDE="${GUFO_HEALTH_TIMEOUT:-}"
-DIR_OVERRIDE=""
-STATE_OVERRIDE=""
+# PROJECT_DIR is the environment name --dir has always had in this line of
+# scripts (`PROJECT_DIR="${PROJECT_DIR:-/srv/gufo-qwen38-27b}"`, with --dir
+# overriding it), so it is read here rather than advertised and dropped: an
+# operator who set it got a layout they could see move, and reading the docs
+# without reading the code should not be the only way to find out it does not.
+DIR_OVERRIDE="${PROJECT_DIR:-}"
+# --dir and PROJECT_DIR are the same lever, but not the same *moment*: the flag
+# arrives after STATE_DIR has been resolved (which is what both legacy scripts
+# did), while PROJECT_DIR is in the environment at load and therefore owns the
+# whole layout, .state included. That difference is kept on purpose, so a --dir
+# change cannot orphan the prepared marker and PROJECT_DIR still moves it.
+DIR_FROM_FLAG=0
+# The state directory follows the same rule as the others: the environment is
+# the operator talking, not a stale default. It stays a one-stack lever — with
+# several stacks it belongs under each of them, and saying so beats quietly
+# writing one shared .state for three variants.
+STATE_OVERRIDE="${STATE_DIR:-}"
 # Whatever was in the environment counts as "the operator said so": the old
 # scripts did exactly this, resolving STATE_DIR from the environment or the
 # variant's /srv dir and never from --dir.
@@ -206,14 +221,20 @@ OPTIONS
   --health-timeout <s> Seconds a first load may take (default: the variant's
                        own). Raises llama-swap's GLOBAL healthCheckTimeout to
                        at least this, and bounds the smoke-test wait.
-  --dir <path>         Service dir (default: the variant's /srv/<name>)
+  --dir <path>         Service dir (default: the variant's /srv/<name>). With
+                       more than one variant it means a ROOT instead: each stack
+                       goes to <dir>/<variant> with its own .state under it,
+                       which is also the only way to run --variant all against
+                       a scratch directory rather than /srv.
   --hf-cache <path>    Host HuggingFace cache (default: ${HF_CACHE_DIR})
   --state-dir <path>   Marker/logs dir. Default is <variant /srv dir>/.state,
                        NOT <dir>/.state — that is how both legacy scripts
                        behaved (STATE_DIR was resolved before --dir was
                        parsed), and keeping it means a --dir change does not
                        orphan the prepared marker, the engine-version record
-                       and the revision records under the old path.
+                       and the revision records under the old path. It names
+                       one directory, so with more than one variant it is
+                       refused (each stack's .state sits under its own dir).
   --cache-ram-bytes <n|off>
                        Retained RAM-cache budget in bytes, or 'off' for none.
                        Default: unset when this is the only Gufo stack here, so
@@ -253,7 +274,18 @@ ENVIRONMENT
     GPU_RESERVE_GIB (read here, written by setup-strix-halo-tuning.sh),
     STRIX_MIN_RAM_GIB (the RAM floor, 120 GiB by default),
     STRIX_ALLOW_UNTUNED, STRIX_HW_CHECK, STRIX_ENGINE_VERSION_PROBE,
-    STRIX_SIBLING_DIR, SKIP_SMOKE, FORCE
+    STRIX_SIBLING_DIR, STRIX_SIBLING_ENV, SKIP_SMOKE, FORCE
+
+  PROJECT_DIR is the environment name --dir has had in this line of scripts
+  since before the variants existed, so it is honoured, not advertised: it is
+  the value --dir overrides, and because it is in the environment when STATE_DIR
+  is resolved it moves .state along with the stack (which --dir deliberately
+  does not, so a --dir change cannot orphan the prepared marker). With several
+  variants it is the same root --dir is. STRIX_SIBLING_DIR / STRIX_SIBLING_ENV
+  add one stack to the "what is installed here" list beyond the variant table (a
+  directory, and the .env inside it, which is exactly what the two legacy
+  scripts read) and are de-duplicated against the table, so the same stack is
+  never counted twice.
 
   The legacy per-stack names (GUFO_FLASH_PORT, GUFO_27B_PORT,
   STRIX_FLASH_MIN_FREE_GB, STRIX_27B_MIN_FREE_GB) still work — but through the
@@ -369,6 +401,7 @@ while [[ $# -gt 0 ]]; do
     [[ $# -gt 1 ]] || error "--dir requires an argument"
     DIR_OVERRIDE="$2"
     DIR_SET=1
+    DIR_FROM_FLAG=1
     shift
     ;;
   --hf-cache)
@@ -430,16 +463,13 @@ if [[ "$VARIANT_ALL" == "1" ]]; then
     done | sort -n
   )
   if [[ ${#GUFO_TARGETS[@]} -gt 1 && $PORT_SET -eq 1 ]]; then
-    die "--port with more than one variant is a contradiction: give it one variant, or give each variant its own run."
+    die "--port / GUFO_PORT with more than one variant is a contradiction: three stacks on one port is a collision, not a preference. Give it one variant, or give each variant its own run."
   fi
   if [[ ${#GUFO_TARGETS[@]} -gt 1 && $HT_SET -eq 1 ]]; then
-    die "--health-timeout with more than one variant is a contradiction: give it one variant, or set GUFO_HEALTH_TIMEOUT per run."
-  fi
-  if [[ ${#GUFO_TARGETS[@]} -gt 1 && $DIR_SET -eq 1 && "$RENDER_ONLY" != "1" ]]; then
-    die "--dir with more than one variant is a contradiction: every variant owns its own /srv directory. Under --render-only it reads as a preview root, so use that, or give --dir one variant."
+    die "--health-timeout with more than one variant is a contradiction: it raises one GLOBAL llama-swap field, so name one variant, or set GUFO_HEALTH_TIMEOUT in the environment and let the whole run share it."
   fi
   if [[ ${#GUFO_TARGETS[@]} -gt 1 && $STATE_SET -eq 1 ]]; then
-    die "--state-dir with more than one variant is a contradiction: it belongs under each variant's dir."
+    die "--state-dir / STATE_DIR with more than one variant is a contradiction: it is one directory for every stack. Drop it and .state lands next to each stack."
   fi
 else
   gufo_variant_is_known "$GUFO_VARIANT" || die "unknown --variant '$GUFO_VARIANT'"
@@ -519,23 +549,28 @@ gufo_variant_vars() {
   GUFO_PORT="${PORT_OVERRIDE:-$(gufo_variant_get "$v" port)}"
   GUFO_HEALTH_TIMEOUT="${HT_OVERRIDE:-$(gufo_variant_get "$v" health_timeout)}"
   # `--dir` means "this stack goes here", which is a one-stack answer. With
-  # several variants and --render-only it reads instead as a PREVIEW ROOT, one
-  # subdirectory per variant: a preview has to land somewhere, and three previews
-  # in one directory is not a preview of anything. A run that would actually
-  # write refuses the combination rather than guessing what it meant.
-  if [[ -n "${DIR_OVERRIDE:-}" && ${#GUFO_TARGETS[@]} -gt 1 && "$RENDER_ONLY" == "1" ]]; then
+  # several variants it can only mean a ROOT, because three stacks cannot share
+  # one directory: each lands in <dir>/<variant> and carries its own .state
+  # along. That is the same reading render-only has always had, and it is what
+  # makes `--variant all` runnable somewhere that is not /srv.
+  if [[ -n "${DIR_OVERRIDE:-}" && ${#GUFO_TARGETS[@]} -gt 1 ]]; then
     PROJECT_DIR="${DIR_OVERRIDE}/${v}"
-    STATE_DIR="${STATE_OVERRIDE:-${STATE_DIR_FROM_ENV:-${PROJECT_DIR}/.state}}"
+    STATE_DIR="${PROJECT_DIR}/.state"
   else
     PROJECT_DIR="${DIR_OVERRIDE:-$(gufo_variant_get "$v" dir)}"
-    # Legacy semantics, kept on purpose: the state directory follows the VARIANT,
-    # not --dir. The old scripts resolved STATE_DIR before parsing --dir, so
-    # --dir moved the rendered files and left .state (and the prepared marker,
-    # the engine-version record and the revision records) under the variant's
-    # own /srv path. Making --dir relocate them would silently re-download on the
-    # first run after a relocation, which is the kind of nothing-has-changed
-    # surprise this unification is supposed to remove, not add.
-    STATE_DIR="${STATE_OVERRIDE:-${STATE_DIR_FROM_ENV:-$(gufo_variant_get "$v" dir)}/.state}"
+    # Legacy semantics, kept on purpose. The old scripts resolved STATE_DIR
+    # before parsing --dir, so a --dir change moved the rendered files and left
+    # .state — the prepared marker, the engine-version record, the revision
+    # records — under the variant's own /srv path. Relocating those would
+    # silently re-download on the first run after a move, which is the kind of
+    # nothing-has-changed surprise this unification removes, not adds.
+    # PROJECT_DIR is different: it was in the environment when STATE_DIR was
+    # resolved, so it owned both, and honouring it means honouring both.
+    if [[ "$DIR_FROM_FLAG" == "1" ]]; then
+      STATE_DIR="${STATE_OVERRIDE:-${STATE_DIR_FROM_ENV:-$(gufo_variant_get "$v" dir)/.state}}"
+    else
+      STATE_DIR="${STATE_OVERRIDE:-${PROJECT_DIR}/.state}"
+    fi
   fi
   GUFO_MODEL_REPO="${GUFO_MODEL_REPO:-$(gufo_variant_get "$v" repo)}"
   GUFO_QUANT="${GUFO_QUANT:-$(gufo_variant_get "$v" quant_default)}"
