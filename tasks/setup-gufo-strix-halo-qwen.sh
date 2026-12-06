@@ -406,21 +406,26 @@ fi
 # stops before the 111 GB download instead of halfway through it.
 GUFO_TARGETS=()
 if [[ "$VARIANT_ALL" == "1" ]]; then
-  ordered=""
-  for v in $(gufo_variant_list); do
-    ordered+="$(printf '%s %s\n' "$(gufo_variant_get "$v" install_order)" "$v")"
-  done
-  while read -r _o v; do
+  # Appending `$(printf '%s %s\n' …)` to a string loses the separator on every
+  # iteration, because command substitution strips the newline it just printed.
+  # The sort then sees one line holding three names and builds a target literally
+  # called "qwen38-27b3". Nothing here needs to be accumulated, so pipe the pairs
+  # straight in and let sort do the one job.
+  while read -r _order v; do
     if [[ -n "$v" ]]; then GUFO_TARGETS+=("$v"); fi
-  done < <(printf '%s\n' "$ordered" | sort -n)
+  done < <(
+    for v in $(gufo_variant_list); do
+      printf '%s\t%s\n' "$(gufo_variant_get "$v" install_order)" "$v"
+    done | sort -n
+  )
   if [[ ${#GUFO_TARGETS[@]} -gt 1 && $PORT_SET -eq 1 ]]; then
     die "--port with more than one variant is a contradiction: give it one variant, or give each variant its own run."
   fi
   if [[ ${#GUFO_TARGETS[@]} -gt 1 && $HT_SET -eq 1 ]]; then
     die "--health-timeout with more than one variant is a contradiction: give it one variant, or set GUFO_HEALTH_TIMEOUT per run."
   fi
-  if [[ ${#GUFO_TARGETS[@]} -gt 1 && $DIR_SET -eq 1 ]]; then
-    die "--dir with more than one variant is a contradiction: every variant owns its own /srv directory."
+  if [[ ${#GUFO_TARGETS[@]} -gt 1 && $DIR_SET -eq 1 && "$RENDER_ONLY" != "1" ]]; then
+    die "--dir with more than one variant is a contradiction: every variant owns its own /srv directory. Under --render-only it reads as a preview root, so use that, or give --dir one variant."
   fi
   if [[ ${#GUFO_TARGETS[@]} -gt 1 && $STATE_SET -eq 1 ]]; then
     die "--state-dir with more than one variant is a contradiction: it belongs under each variant's dir."
@@ -441,15 +446,25 @@ gufo_variant_vars() {
   GUFO_CONTAINER="$(gufo_variant_get "$v" container)"
   GUFO_PORT="${PORT_OVERRIDE:-$(gufo_variant_get "$v" port)}"
   GUFO_HEALTH_TIMEOUT="${HT_OVERRIDE:-$(gufo_variant_get "$v" health_timeout)}"
-  PROJECT_DIR="${DIR_OVERRIDE:-$(gufo_variant_get "$v" dir)}"
-  # Legacy semantics, kept on purpose: the state directory follows the VARIANT,
-  # not --dir. The old scripts resolved STATE_DIR before parsing --dir, so
-  # --dir moved the rendered files and left .state (and the prepared marker,
-  # the engine-version record and the revision records) under the variant's
-  # own /srv path. Making --dir relocate them would silently re-download on the
-  # first run after a relocation, which is the kind of nothing-has-changed
-  # surprise this unification is supposed to remove, not add.
-  STATE_DIR="${STATE_OVERRIDE:-${STATE_DIR_FROM_ENV:-$(gufo_variant_get "$v" dir)}/.state}"
+  # `--dir` means "this stack goes here", which is a one-stack answer. With
+  # several variants and --render-only it reads instead as a PREVIEW ROOT, one
+  # subdirectory per variant: a preview has to land somewhere, and three previews
+  # in one directory is not a preview of anything. A run that would actually
+  # write refuses the combination rather than guessing what it meant.
+  if [[ -n "${DIR_OVERRIDE:-}" && ${#GUFO_TARGETS[@]} -gt 1 && "$RENDER_ONLY" == "1" ]]; then
+    PROJECT_DIR="${DIR_OVERRIDE}/${v}"
+    STATE_DIR="${STATE_OVERRIDE:-${STATE_DIR_FROM_ENV:-${PROJECT_DIR}/.state}}"
+  else
+    PROJECT_DIR="${DIR_OVERRIDE:-$(gufo_variant_get "$v" dir)}"
+    # Legacy semantics, kept on purpose: the state directory follows the VARIANT,
+    # not --dir. The old scripts resolved STATE_DIR before parsing --dir, so
+    # --dir moved the rendered files and left .state (and the prepared marker,
+    # the engine-version record and the revision records) under the variant's
+    # own /srv path. Making --dir relocate them would silently re-download on the
+    # first run after a relocation, which is the kind of nothing-has-changed
+    # surprise this unification is supposed to remove, not add.
+    STATE_DIR="${STATE_OVERRIDE:-${STATE_DIR_FROM_ENV:-$(gufo_variant_get "$v" dir)}/.state}"
+  fi
   GUFO_MODEL_REPO="${GUFO_MODEL_REPO:-$(gufo_variant_get "$v" repo)}"
   GUFO_QUANT="${GUFO_QUANT:-$(gufo_variant_get "$v" quant_default)}"
   GUFO_MODEL_CACHE_NAME="${GUFO_MODEL_REPO//\//--}"
@@ -1113,7 +1128,7 @@ for v in "${GUFO_TARGETS[@]}"; do
   gufo_variant_vars "$v"
   gufo_validate_variant "$v"
   if [[ "$RENDER_ONLY" == "1" && $DIR_SET -eq 0 && ${#GUFO_TARGETS[@]} -gt 1 ]]; then
-    die "--render-only with more than one variant needs --dir (a preview written into a real /srv dir is not a preview)."
+    die "--render-only with more than one variant needs --dir: without one, three previews land in three real /srv directories. Pass --dir and it is used as a preview root, one subdirectory per variant."
   fi
   gufo_install_variant "$v"
 done
