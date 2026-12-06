@@ -859,6 +859,34 @@ gufo_shared_shard_cached() {
   return 1
 }
 
+# ── The table's revision_hint, consumed ─────────────────────────────────────
+# The key exists because a recipe was measured against one commit and the hub
+# moves. It is recorded, not pinned — a hard --revision in the download line
+# would make a routine re-run re-fetch tens of GB after any upstream push — so
+# the only thing that makes it more than dead metadata is something reading it
+# out. That is this function: it compares what is cached with what the row was
+# validated against and says the difference once. Never fatal, because cached
+# weights that work must keep working.
+gufo_revision_hint_notice() {
+  local v="$1" repo="$2" cache_dir="$3"
+  local hint now=""
+  hint="$(gufo_variant_get "$v" revision_hint)"
+  [[ -n "$hint" ]] || return 0
+  strix_hf_cache_revision "$cache_dir" >/dev/null 2>&1 || true
+  now="${STRIX_HF_CACHE_REVISION:-}"
+  if [[ -z "$now" ]]; then
+    info "nothing cached for ${repo} yet — this recipe was validated against ${hint:0:12}"
+  elif [[ "$now" == "$hint" ]]; then
+    info "cached checkpoint is ${now:0:12}, the revision the ${v} recipe was measured against"
+  else
+    warn "cached checkpoint is ${now:0:12} but the ${v} recipe was measured against ${hint:0:12}."
+    warn "The weights load and nothing refuses them; it only means the throughput and"
+    warn "quantisation claims behind this row came from a different commit than what"
+    warn "is on this box. Delete that snapshot under the cache dir to take the newer one."
+  fi
+  return 0
+}
+
 # ── --check ───────────────────────────────────────────────────────────────────
 check_status() {
   local v="$1"
@@ -872,6 +900,7 @@ check_status() {
   strix_status_devices
   echo
   strix_status_weights "$MODEL_CACHE_DIR"
+  gufo_revision_hint_notice "$v" "$GUFO_MODEL_REPO" "$MODEL_CACHE_DIR"
   strix_status_engine_image "$GUFO_IMAGE"
   strix_status_disk "$HF_CACHE_DIR" "$GUFO_VARIANT_MIN_FREE"
   echo
@@ -1111,6 +1140,7 @@ gufo_install_variant() {
   fi
   strix_checkpoint_revision_record "${STATE_DIR}/prepared" "$GUFO_MODEL_REPO" "$MODEL_CACHE_DIR"
   strix_checkpoint_revision_recheck "${STATE_DIR}/prepared" "$GUFO_MODEL_REPO"
+  gufo_revision_hint_notice "$v" "$GUFO_MODEL_REPO" "$MODEL_CACHE_DIR"
 
   # ── 9. Catalog ───────────────────────────────────────────────────────────
   strix_merge_model_entry "${TEMPLATE_DIR}/models-entry.yml" \
