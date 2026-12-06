@@ -28,7 +28,8 @@
 #     strix_preflight_sanity                 # docker, tooling, llama-swap, hw
 #     strix_require_strix_hal "<sizing>"     # gfx1151 + kernel + RAM
 #     strix_require_tuning "<sizing>"        # GPU-reserve knobs ACTIVE
-#     strix_require_locked_memory            # dockerd LimitMEMLOCK
+#     strix_report_locked_memory             # dockerd LimitMEMLOCK, reported
+#     strix_memlock_parse                    # the one parser for that line
 #     strix_require_devices                  # /dev/kfd, /dev/dri
 #     strix_warn_swap                        # zram active? warn only
 #     strix_require_free_space <GB> <what>   # disk headroom
@@ -594,67 +595,100 @@ strix_require_tuning() {
 # CONTAINER PREREQUISITES
 # =============================================================================
 
-# The engine must be able to lock its weights.
+# One line of /proc/<pid>/limits, split into its limit and its unit.
 #
-# The container flag (ulimit memlock=-1) only opens a ceiling; it cannot raise
-# the ceiling inherited from the daemon. So the real check is dockerd's own
-# limit. A hard stop, not a warning, because a 95 GB model fails at load time
-# with "Resource temporarily unavailable", and a warning nobody read is the
-# same as no check.
+#     Max locked memory      8388608      8388608      bytes
+#     └─── the name: 3 ─────┘  └ soft ┘   └ hard ┘    └ $NF
 #
-# Read-only by design. This library never edits a systemd unit.
-strix_require_locked_memory() {
-  step "Checking docker's locked-memory limit"
-  local pid line
-  pid="$(pgrep -x dockerd 2>/dev/null | head -1 || true)"
-  if [[ -z "$pid" ]]; then
-    warn "dockerd not found — cannot read its locked-memory limit"
-    return 0
-  fi
-  if ! line="$(grep -m1 'Max locked memory' "/proc/${pid}/limits" 2>/dev/null)"; then
-    warn "Could not read Max locked memory from /proc/${pid}/limits"
-    return 0
-  fi
-  local value unit_
-  value="$(awk '{print $(NF-2)}' <<<"$line")"
-  unit_="$(awk '{print $(NF-1)}' <<<"$line")"
+# The name is three words, so NF is 6: the HARD limit is $(NF-1) and the unit is
+# $NF. That is the whole reason this function exists. The first version read
+# $(NF-2) as the value and $(NF-1) as the unit, so on a real box the "unit" came
+# out as the hard limit — a number — matched none of the arms, and the caller
+# returned 0 without ever looking at a limit. Both the gate and the --check line
+# had that bug, and the only thing that gave it away from outside was
+# `Memlock: 8388608 8388608`, two numbers and no unit.
+#
+# It prints "<bytes>\t<human>" — the same number in the two forms both callers
+# want — or the literal `unlimited\tunlimited`. It returns 1 when the line is
+# not one it can answer, because a check that silently passes on text it did not
+# parse is the failure that survives a year, and this one did.
+#
+# The hard limit is the ceiling, not the soft one: raising the soft limit is the
+# container's own job, and it is the ceiling `--ulimit` is measured against.
+strix_memlock_parse() {
+  local line="${1:-}" value unit bytes
+  value="$(awk '{print $(NF-1)}' <<<"$line")"
+  unit="$(awk '{print $NF}' <<<"$line")"
   if [[ "$value" == "unlimited" || "$value" == "infinity" ]]; then
-    info "dockerd runs with unlimited locked memory"
+    printf 'unlimited\tunlimited\n'
     return 0
   fi
   if [[ ! "$value" =~ ^[0-9]+$ ]]; then
-    warn "Unparseable locked-memory limit ('$value $unit_') on dockerd"
-    return 0
+    return 1
   fi
-  case "$unit_" in
-  bytes) value=$((value)) ;;
-  KiB | K) value=$((value * 1024)) ;;
-  MiB | M) value=$((value * 1024 * 1024)) ;;
-  GiB | G) value=$((value * 1024 * 1024 * 1024)) ;;
-  *) warn "Unknown locked-memory unit '$unit_'"; return 0 ;;
+  bytes="$value"
+  case "$unit" in
+  bytes) ;;
+  KiB | K) bytes=$((value * 1024)) ;;
+  MiB | M) bytes=$((value * 1048576)) ;;
+  GiB | G) bytes=$((value * 1073741824)) ;;
+  *) return 1 ;;
   esac
-  local need_gib="${GPU_RESERVE_GIB:-120}"
-  local unit
-  if ((value >= need_gib * 1073741824)); then
-    info "dockerd locked memory is $((value / 1073741824)) GiB"
+  printf '%s\t%s\n' "$bytes" "$(awk -v b="$bytes" 'BEGIN {
+    if (b >= 1073741824) printf "%.1f GiB", b / 1073741824
+    else if (b >= 1048576) printf "%d MiB", b / 1048576
+    else if (b >= 1024) printf "%d KiB", b / 1024
+    else printf "%d bytes", b
+  }')"
+}
+
+# What this function is FOR, and it is not gating: it reports dockerd's own
+# locked-memory ceiling and says whether that ceiling can be the reason a load
+# failed.
+#
+# It used to be a hard stop, on the theory that `--ulimit memlock=-1` inside the
+# container "can only lower this ceiling, never raise it". The first real
+# Qwen4-35B-A3B load (2026-12-06) disproved that: dockerd here runs with an
+# 8 MiB limit, the serve wrapper passes `--ulimit memlock=-1`, and the container
+# still comes up with an unlimited soft limit and loads 35 GB. So dockerd's
+# limit is NOT what decides whether a model loads — the wrapper's own flag is,
+# and that flag is in the template, not here. A gate that can only be right by
+# accident stops a working install, and one that is wrong by accident tells the
+# operator to restart docker for nothing.
+#
+# So it never returns 1, and it says that in the message. What it must still do
+# is refuse to look confident about a limit it could not read: on an unreadable
+# or unparseable line it names the line and says the verdict is unknown.
+#
+# Read-only by design. This library never edits a systemd unit.
+strix_report_locked_memory() {
+  step "dockerd's locked-memory limit — reported, not enforced"
+  local pid line parsed bytes human
+  pid="$(pgrep -x dockerd 2>/dev/null | head -1 || true)"
+  if [[ -z "$pid" ]]; then
+    warn "dockerd not found: its locked-memory limit is unknown, and nothing here has been ruled in or out"
     return 0
   fi
-  if [[ "${STRIX_HW_CHECK:-error}" == "warn" ]]; then
-    warn "dockerd locked memory is only $((value / 1048576)) MiB — STRIX_HW_CHECK=warn, continuing"
+  if ! line="$(grep -m1 'Max locked memory' "/proc/${pid}/limits" 2>/dev/null)"; then
+    warn "Could not read Max locked memory from /proc/${pid}/limits: the verdict below is unknown, not a pass"
     return 0
   fi
-  unit="/etc/systemd/system/docker.service.d/10-kwisatz-memlock.conf"
-  err_msg "dockerd's locked-memory limit is $((value / 1048576)) MiB — a ${need_gib} GiB model cannot be loaded under it."
-  err_msg "The container's '--ulimit memlock=-1' can only lower this ceiling, never raise it."
-  err_msg ""
-  err_msg "Raise it (restarts docker; this KILLS every running stack on the box):"
-  err_msg "  sudo mkdir -p $(dirname "$unit")"
-  err_msg "  printf '[Service]\\nLimitMEMLOCK=infinity\\n' | sudo tee $unit >/dev/null"
-  err_msg "  sudo systemctl daemon-reload && sudo systemctl restart docker"
-  err_msg ""
-  err_msg "Restarting docker is disruptive: it takes llama-swap, open-webui and"
-  err_msg "any model containers down until they come back. Do it deliberately."
-  return 1
+  if ! parsed="$(strix_memlock_parse "$line")"; then
+    warn "Unparseable locked-memory limit on dockerd ('${line}') — not treated as a pass"
+    return 0
+  fi
+  bytes="${parsed%%$'\t'*}"
+  human="${parsed##*$'\t'}"
+  if [[ "$bytes" == "unlimited" ]]; then
+    info "dockerd runs with unlimited locked memory"
+  else
+    info "dockerd's own ceiling is ${human}"
+  fi
+  info "This is not a gate. What decides the container's limit is the serve wrapper's"
+  info "'--ulimit memlock=-1', which was measured to produce 'unlimited' inside the"
+  info "container on a dockerd capped at 8 MiB — so a load that fails here will not be"
+  info "fixed by the LimitMEMLOCK drop-in, and this library edits no unit files."
+  return 0
 }
 
 # The two devices the engine needs. Missing is always fatal here — there is no
@@ -2247,7 +2281,7 @@ strix_preflight_sanity() {
   strix_require_llama_swap
   strix_require_strix_hal "${1:-this stack}"
   strix_require_tuning "${1:-this stack}"
-  strix_require_locked_memory
+  strix_report_locked_memory
   strix_require_devices
   strix_warn_swap
   success "Preflight passed"
@@ -2333,21 +2367,32 @@ if ! declare -F strix_status_gtt > /dev/null 2>&1; then
 fi
 
 # strix_status_locked_memory
+#
+# The --check line for the same limit `strix_report_locked_memory` reports, so it
+# goes through `strix_memlock_parse` too. It used to have its own copy of the
+# field arithmetic, which is why --check printed `Memlock: 8388608 8388608` —
+# two numbers and no unit — and said a model "needs unlimited", which the
+# container's `--ulimit memlock=-1` already provides regardless of dockerd's
+# ceiling. A finite number here is now just a number: worth reading, not worth
+# warning about.
 if ! declare -F strix_status_locked_memory > /dev/null 2>&1; then
   strix_status_locked_memory() {
-    local pid line value unit
+    local pid line parsed human
     pid="$(pgrep -x dockerd 2>/dev/null | head -1 || true)"
     if [[ -z "$pid" ]]; then
       echo -e "  ${BOLD}Memlock:${RESET}     ${YELLOW}dockerd not found${RESET}"
       return 0
     fi
     line="$(grep -m1 'Max locked memory' "/proc/${pid}/limits" 2>/dev/null || true)"
-    value="$(awk '{print $(NF-2)}' <<<"$line")"
-    unit="$(awk '{print $(NF-1)}' <<<"$line")"
-    if [[ "$value" == "unlimited" || "$value" == "infinity" ]]; then
-      echo -e "  ${BOLD}Memlock:${RESET}     ${GREEN}unlimited${RESET} (dockerd)"
+    if ! parsed="$(strix_memlock_parse "$line")"; then
+      echo -e "  ${BOLD}Memlock:${RESET}     ${YELLOW}unreadable line, so no verdict${RESET} (dockerd, /proc/${pid}/limits)"
+      return 0
+    fi
+    human="${parsed##*$'\t'}"
+    if [[ "${parsed%%$'\t'*}" == "unlimited" ]]; then
+      echo -e "  ${BOLD}Memlock:${RESET}     ${GREEN}unlimited${RESET} (dockerd's hard limit)"
     else
-      echo -e "  ${BOLD}Memlock:${RESET}     ${YELLOW}${value:-?} ${unit:-?}${RESET} (dockerd — needs unlimited to load a model this size)"
+      echo -e "  ${BOLD}Memlock:${RESET}     ${human} (dockerd's hard limit — the container is given unlimited by the wrapper's --ulimit memlock=-1, so this is not what caps a load)"
     fi
   }
 fi

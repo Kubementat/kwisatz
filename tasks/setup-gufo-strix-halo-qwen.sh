@@ -1070,7 +1070,7 @@ gufo_install_variant() {
     || [[ "$STRIX_ALLOW_UNTUNED" == "1" ]] \
     || die "the GPU memory reserve is not active. Run tasks/setup-strix-halo-tuning.sh (and reboot if it says so), or set STRIX_ALLOW_UNTUNED=1 to proceed anyway."
 
-  strix_require_locked_memory || die "dockerd cannot load a model this large under its current locked-memory limit — see the fix printed above"
+  strix_report_locked_memory
   strix_require_devices
   strix_warn_swap
 
