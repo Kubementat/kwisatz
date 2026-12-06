@@ -190,7 +190,18 @@ scripts:
       #                                     # writes its own number when another
       #                                     # Gufo stack is installed; `off`
       #                                     # disables the RAM prompt cache
-      # GUFO_MODEL_REVISION: ''             # empty = current upstream (recorded, not pinned)
+      # GUFO_MODEL_REVISION: ''            # empty = current upstream (recorded, not pinned)
+      # GUFO_SESSIONS: '2'
+      #                             # concurrent sessions this stack serves.
+      #                             # env > /srv/<service>/.env > the variant
+      #                             # row, so set it here or leave it in the
+      #                             # stack's own file; a re-run changes neither
+      #                             # by surprise.
+      # GUFO_CONTEXT_WINDOW: '262144'
+      #                             # tokens per session. Not a speed dial: it
+      #                             # is bought from the aperture by sessions x
+      #                             # context x 23.4 KiB, and --check prints
+      #                             # whether that fits before it is served.
       # GPU_RESERVE_GIB: '120'              # read-only here: written by the tuning task
       # STRIX_SIBLING_DIR: ''               # a Gufo stack outside the variant
       #                                     # table, for the coexistence checks
