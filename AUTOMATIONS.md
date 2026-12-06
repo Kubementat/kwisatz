@@ -139,7 +139,21 @@ Deploys llama-swap, a multi-model LLM proxy with hot-swap support, as a native s
 - Health check endpoint at `/health`
 - Comprehensive config with all options documented
 - Loads extra config files from `LLAMA_SWAP_FRAGMENT_DIR` (default `/srv/llama-swap/conf.d`, `--config-dir`), so other tasks can add models without touching `config.yaml` — used by `setup-comfyui.sh` in llama-swap mode
-- Re-runs keep the binary and `config.yaml`, but converge the systemd unit
+- Re-runs keep the binary and `config.yaml`, but converge the systemd unit and the ownership of `config.yaml`
+- `--check` prints the owner, mode and write access of `config.yaml` (the same test the Gufo/TensorFold gate applies), and the command that fixes it when the operator cannot write it — it reads and never repairs
+
+**Who owns `/srv/llama-swap/config`:**
+
+The config file and the directory holding it belong to the user running this script (through `sudo`, to `SUDO_USER`), at mode `600` / `750` (`LLAMA_SWAP_CONFIG_MODE`, `LLAMA_SWAP_CONFIG_DIR_MODE`). Two things decide this, and they point the same way:
+
+- The user who runs the sync afterwards has to be able to write it. `tasks/sync-models.py` — the step every llama-swap-backed task (Gufo, TensorFold) runs — rewrites `config.yaml` as that user, and it does it by creating a temp file *inside the target's own directory* and `os.replace()`ing over the original. A file-only fix is therefore not enough; the directory has to be writable too, which is why `750` is part of the rule and not an afterthought.
+- `config.yaml` can carry secrets. Its `apiKeys:` block is the llama-swap front door for every client that reaches the box, and `setup-comfyui.sh` in llama-swap mode appends its MCP token there. `600` keeps it to the owner plus root; the service runs as `root` by default (`LLAMA_SWAP_USER`) and root reads a `600` file without help, so tightening the mode costs nothing.
+
+A dedicated shared group is deliberately not used. The service is root and needs no membership; the only other account that writes the file is the deploy user, who is already the owner. And a group bit is only as private as `id -gn` happens to be — on a box whose primary group is `users`, `640` is world-readable with extra steps.
+
+Idempotence is the point: the run converges toward the rule and does nothing when the file is already correct. There is no per-box `chown` step to remember, and a re-run against a healthy stack issues no `chown`, no `chmod` and no restart.
+
+Boxes that predate this rule: `/srv/llama-swap/config` is `root:root 644`, and the sync step fails after the weights are downloaded, which is exactly the half-run the old installer caused. One re-run fixes it and says so (`▶ Converging config ownership … Config file: root:root 644 -> alice:alice 600`). If a box's llama-swap really runs as a non-root, non-operator account, the task leaves the file alone rather than locking the service out of its own config — `--help` prints the two commands that resolve it. `./kwisatz apply llama-swap` before `./kwisatz apply <model>` is all this needs on any box.
 
 #### `setup-llm-gateway.sh`
 Deploys a **private LiteLLM gateway** (`/srv/llm-gateway`, port `4000`) in front of one or more llama-swap boxes, so agents and apps use **one OpenAI/Anthropic-compatible base URL and one key** while the gateway picks the box that serves each request. llama-swap stays the per-box front door; its behaviour does not change.
