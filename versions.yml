@@ -349,17 +349,25 @@ netbird-client:
   package: netbirdio/netbird
   version: "0.83.2"
 
-# ── gufo (setup-gufo-strix-halo-qwen38-flash/-27b) ────────────────────────────
+# ── gufo (setup-gufo-strix-halo-qwen.sh, all variants) ────────────────────────
 
 gufo:
   # registry tags carry no "v"; a bump changes serve flags — read the source
   # of the new tag before merging. The digest is the registry manifest digest
   # (docker images --digests, not docker inspect .Id — the latter is the config
   # digest and is not a pullable reference).
+  #
+  # 0.40.0 is the first release whose model registry contains
+  # src/models/qwen4_35b_a3b: absent in 0.39.0, where the load dies naming the
+  # architecture rather than the version. So this pin is what makes the
+  # qwen4-35b-a3b variant installable, not a preference — and the flag surface
+  # is otherwise identical to 0.35.0, which is why the wrappers survived it.
+  # Verified against a local pull: `docker images --digests` for 0.40.0 reports
+  # this digest, 2026-12-06.
   datasource: docker
   package: ghcr.io/gufo-org/toolboxes/gufo-runtime
-  version: "0.35.0"
-  digest: "sha256:99e9b5471b7a9b007c686c2aa795afaf966744d64e753cb009c89541f9e9c2b6"
+  version: "0.40.0"
+  digest: "sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec"
 
 # ── vllm, vllm-omni ───────────────────────────────────────────────────────────
 
