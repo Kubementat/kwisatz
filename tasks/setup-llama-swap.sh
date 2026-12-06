@@ -15,6 +15,9 @@
 #   4. Generates config.yaml from template (comprehensive example with all options)
 #   5. Generates and installs llama-swap.service from template, including
 #      --config-dir for config fragments other tasks drop in (e.g. ComfyUI)
+#   5b. Converges the ownership of config.yaml and its directory onto the user
+#       running this script, so llama-swap's own sync can rewrite it later
+#       without a manual `chown` (see CONFIG OWNERSHIP below)
 #   6. Reloads systemd, starts and enables the service
 #   7. Waits for the /health endpoint to respond
 #   8. Displays access information and management commands
@@ -32,6 +35,11 @@
 #   LLAMA_SWAP_VERSION    - Release version to install, or latest (default: versions.yml key llama-swap)
 #   LLAMA_SWAP_FRAGMENT_DIR - Extra config files merged into config.yaml
 #                           (default: ${LLAMA_SWAP_DIR}/conf.d)
+#   LLAMA_SWAP_CONFIG_MODE - Mode of config.yaml (default: 600 — the file can
+#                           carry apiKeys; only the owner and root may read it)
+#   LLAMA_SWAP_CONFIG_DIR_MODE - Mode of the directory holding config.yaml
+#                           (default: 750 — the sync rewrites config.yaml with
+#                           mktemp+os.replace *inside that directory*)
 #
 # DEPENDENCIES:
 #   - curl: Used for health check polling and binary download
@@ -52,9 +60,18 @@
 #   ./setup-llama-swap.sh --interactive            # prompt before replacing an existing install
 #   ./setup-llama-swap.sh --help                   # show help and exit
 #
-#   An existing installation is kept by default: binary and config.yaml stay
-#   untouched, only the unit and the fragment directory are converged.
+#   An existing installation is kept by default: binary and the contents of
+#   config.yaml stay untouched, while the unit, the fragment directory and the
+#   ownership/mode of config.yaml are converged.
 #   --force takes precedence over --interactive (no prompt, re-install).
+#
+# OWNERSHIP OF config.yaml:
+#   ${LLAMA_SWAP_DIR}/config and its config.yaml end up owned by the user
+#   running this script (through sudo: by SUDO_USER), mode 600 / 750. The
+#   llama-swap unit runs as root by default and reads it regardless, and the
+#   user who later runs tasks/sync-models.py (Gufo, TensorFold) can rewrite it
+#   without a chown. Re-runs leave a correct file alone: no chown, no chmod.
+#   A box that predates this change is fixed by one re-run of this script.
 #
 # REFERENCE:
 #   https://github.com/mostlygeek/llama-swap
@@ -125,6 +142,9 @@ LLAMA_SWAP_USER="${LLAMA_SWAP_USER:-root}"               # Service user
 LLAMA_SWAP_BIN_PATH="${LLAMA_SWAP_BIN_PATH:-/usr/local/bin/llama-swap}"  # Binary path
 LLAMA_SWAP_VERSION="${LLAMA_SWAP_VERSION:-$(kw_version llama-swap)}"       # Release version
 LLAMA_SWAP_FRAGMENT_DIR="${LLAMA_SWAP_FRAGMENT_DIR:-${LLAMA_SWAP_DIR}/conf.d}"  # --config-dir
+# Ownership of config.yaml is decided once, in this file. See CONFIG OWNERSHIP.
+LLAMA_SWAP_CONFIG_MODE="${LLAMA_SWAP_CONFIG_MODE:-600}"        # apiKeys live here
+LLAMA_SWAP_CONFIG_DIR_MODE="${LLAMA_SWAP_CONFIG_DIR_MODE:-750}"  # atomicio writes here
 
 # ─────────────────────────────────────────────────────────────────────────────
 # COMPUTED VALUES
@@ -133,6 +153,33 @@ LLAMA_SWAP_FRAGMENT_DIR="${LLAMA_SWAP_FRAGMENT_DIR:-${LLAMA_SWAP_DIR}/conf.d}"  
 CONFIG_DIR="${LLAMA_SWAP_DIR}/config"
 CONFIG_FILE="${CONFIG_DIR}/config.yaml"
 SERVICE_FILE="/etc/systemd/system/llama-swap.service"
+
+# Normalise both modes to what stat prints. Otherwise a value with a leading
+# zero ("0600") could never compare equal to what the file actually carries and
+# every re-run would chmod it again.
+for _mode_var in LLAMA_SWAP_CONFIG_MODE LLAMA_SWAP_CONFIG_DIR_MODE; do
+  [[ "${!_mode_var}" =~ ^[0-7]{1,3}$ ]] \
+    || error "${_mode_var}=${!_mode_var} is not an octal mode (e.g. 600, 750)"
+  printf -v "$_mode_var" '%o' "$(( 8#${!_mode_var} ))"
+done
+unset _mode_var
+
+# The party that must be able to write config.yaml is the human who runs
+# llama-swap's own sync afterwards, not the owner of the unit. Run through
+# sudo, that is SUDO_USER: handing the file back to root there would undo the
+# fix for the next unprivileged run. Run without sudo we are that user.
+if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  LLAMA_SWAP_CONFIG_OWNER="$SUDO_USER"
+else
+  LLAMA_SWAP_CONFIG_OWNER="$(id -un)"
+fi
+LLAMA_SWAP_CONFIG_OWNER_GROUP="$(id -gn "$LLAMA_SWAP_CONFIG_OWNER" 2>/dev/null || id -gn)"
+LLAMA_SWAP_CONFIG_OWNER_UID="$(id -u "$LLAMA_SWAP_CONFIG_OWNER" 2>/dev/null || id -u)"
+if (( 8#$LLAMA_SWAP_CONFIG_MODE & 8#077 )) || (( 8#$LLAMA_SWAP_CONFIG_DIR_MODE & 8#007 )); then
+  warn "LLAMA_SWAP_CONFIG_MODE=${LLAMA_SWAP_CONFIG_MODE} / LLAMA_SWAP_CONFIG_DIR_MODE=${LLAMA_SWAP_CONFIG_DIR_MODE} make the config readable outside its owner."
+  warn "config.yaml can hold apiKeys — 600/750 is the mode this task installs by default."
+fi
+
 CHECK_ONLY=0
 FORCE=0
 INTERACTIVE=false
@@ -155,9 +202,28 @@ ${BOLD}Options:${RESET}
   --interactive  Prompt before replacing an existing install (default: keep it, exit 0)
   -h, --help     Show this help and exit
 
-  An existing installation is kept by default: binary and config.yaml stay
-  untouched, only the unit and the fragment directory are converged.
+  An existing installation is kept by default: the binary and the contents of
+  config.yaml stay untouched, while the unit, the fragment directory and the
+  ownership/mode of config.yaml are converged.
   --force wins: no prompt, re-installs and updates the binary.
+
+${BOLD}Ownership of config.yaml${RESET}
+  config:   ${CONFIG_FILE}
+  owner:    ${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP}
+            (the user running this script; through sudo, the sudoing user)
+  modes:    ${LLAMA_SWAP_CONFIG_MODE} for the file, ${LLAMA_SWAP_CONFIG_DIR_MODE} for the directory
+
+  llama-swap reads that file as root (its default service user) at any mode,
+  so the mode is decided by the other writer: the user who runs
+  tasks/sync-models.py afterwards, which is what the llama-swap-backed tasks
+  (Gufo, TensorFold) do to add a model. Owning it is what lets them finish
+  without a manual chown. The directory is part of the rule because that sync
+  replaces the file by renaming a temp file created inside that directory.
+
+  A file that is already correct is left exactly where it is, so a re-run
+  issues no chown, no chmod and no restart. A box that predates this rule is
+  repaired by one re-run:
+    ./tasks/setup-llama-swap.sh        # or: ./kwisatz apply llama-swap
 
 ${BOLD}Environment variables${RESET} (all optional):
   LLAMA_SWAP_PORT          Host port for web UI access (default: 9292)
@@ -173,6 +239,13 @@ ${BOLD}Environment variables${RESET} (all optional):
   LLAMA_SWAP_FRAGMENT_DIR  Directory of extra *.yaml config files merged into
                            config.yaml via --config-dir (default: \${LLAMA_SWAP_DIR}/conf.d)
                            Other tasks drop their models here (e.g. setup-comfyui.sh).
+  LLAMA_SWAP_CONFIG_MODE   Mode of config.yaml (default: 600). Lower it only if
+                           you know apiKeys are never written there; raising it
+                           makes every key in the file readable by group/world.
+  LLAMA_SWAP_CONFIG_DIR_MODE  Mode of the directory holding config.yaml
+                           (default: 750). It must stay writable by the owner of
+                           config.yaml: that is how sync-models.py replaces the
+                           file (mktemp in that directory + os.replace).
 EOF
 }
 
@@ -239,9 +312,13 @@ render_unit() {
     < "${TEMPLATE_DIR}/llama-swap.service"
 }
 
-# Converges the unit of an installation that is otherwise kept as it is, so a
-# template change (e.g. --config-dir) reaches it without replacing the binary.
-converge_existing_unit() {
+# Converges what an existing installation may legitimately be missing: the
+# config ownership (see CONFIG OWNERSHIP) and the unit, so a template change
+# (e.g. --config-dir) reaches it without replacing the binary. Ownership first:
+# a run that cannot make the config writable must not restart the service on
+# the way out.
+converge_existing_install() {
+  converge_config_ownership
   local rendered
   # The directory must exist before the unit references it: llama-swap does
   # not start with a missing --config-dir.
@@ -273,6 +350,107 @@ unit_newer_than_service() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# CONFIG OWNERSHIP — one rule, decided in one place
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# The rule: ${CONFIG_FILE} and ${CONFIG_DIR} belong to ${LLAMA_SWAP_CONFIG_OWNER}
+# and carry mode ${LLAMA_SWAP_CONFIG_MODE} / ${LLAMA_SWAP_CONFIG_DIR_MODE}. That
+# is what makes `kwisatz apply` of a llama-swap-backed model finish without a
+# manual chown: the sync that task runs is
+# tasks/sync-models.py, and it rewrites config.yaml as the invoking user.
+#
+# Why the user owns it and not root, and not a dedicated group at 640:
+#   * The service is root (`LLAMA_SWAP_USER`, default `root`), and root reads a
+#     600 file without help, so a user-owned file costs the service nothing.
+#   * A shared group would be a second answer to the same question, and the
+#     only members it needs are already covered: root, which ignores the mode,
+#     and the deployer, who is already the owner. And `id -gn` is not a promise
+#     of a private group — where the primary group is `users`, 640 is
+#     world-readable with extra steps, while config.yaml can hold apiKeys.
+#   * This is also what the library already does to this file when it edits it:
+#     strix_llama_swap_raise_health_timeout installs the result as
+#     `$(id -un):$(id -gn)`. Converging here just moves that decision to the
+#     install, where it is made once instead of whenever a task edits a line.
+#
+# The directory is part of the rule, not an afterthought: sync_models/atomicio.py
+# creates its temp file *inside* the target's own directory and os.replace()s it
+# over the original, and rename needs write+execute on that directory. A
+# file-only fix would move the failure from a clean stop before the download to
+# a crash inside the sync — strictly worse.
+#
+# Every run converges this, so a box that is already correct gets no chown, no
+# chmod, and no restart; a box that predates the rule gets exactly one of each.
+
+# True when <path> is already what the rule above wants.
+config_path_converged() {
+  local path="$1" mode="$2"
+  [[ -e "$path" ]] || return 1
+  [[ "$(stat -c '%u' "$path")" == "$LLAMA_SWAP_CONFIG_OWNER_UID" ]] || return 1
+  [[ "$(stat -c '%a' "$path")" == "$mode" ]] || return 1
+  [[ -w "$path" ]]
+}
+
+# One path, fixed only if it is wrong. Unprivileged first, sudo only when the
+# unprivileged call cannot do it — a chmod on a file we already own does not
+# need a root ticket.
+converge_config_path() {
+  local path="$1" mode="$2" label="$3" before uid
+  [[ -e "$path" ]] || return 0
+  if config_path_converged "$path" "$mode"; then
+    info "${label}: $(stat -c '%U:%G %a' "$path") — correct"
+    return 0
+  fi
+  before="$(stat -c '%U:%G %a' "$path")"
+  uid="$(stat -c '%u' "$path")"
+  if [[ "$uid" != "$LLAMA_SWAP_CONFIG_OWNER_UID" ]]; then
+    chown "${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP}" "$path" 2>/dev/null \
+      || sudo chown "${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP}" "$path" \
+      || error "could not chown ${path} to ${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP}. Run that by hand and re-run: sudo chown ${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP} ${path}"
+  fi
+  if [[ "$(stat -c '%a' "$path")" != "$mode" ]]; then
+    chmod "$mode" "$path" 2>/dev/null || sudo chmod "$mode" "$path" \
+      || error "could not chmod ${path} to ${mode}. Run it by hand and re-run: sudo chmod ${mode} ${path}"
+  fi
+  config_path_converged "$path" "$mode" \
+    || error "${path} is still not writable by ${LLAMA_SWAP_CONFIG_OWNER} (now $(stat -c '%U:%G %a' "$path")) — this box needs ${LLAMA_SWAP_CONFIG_OWNER} to own it, see --help"
+  info "${label}: ${before} -> $(stat -c '%U:%G %a' "$path")"
+}
+
+# Install a rendered file as ${CONFIG_FILE}-shaped ownership in one step: the
+# same shape as env_file_write(), whose root:root fallback is exactly what this
+# task used to leave behind.
+install_config_file() {
+  local src="$1" dst="$2"
+  install -m "$LLAMA_SWAP_CONFIG_MODE" -o "$LLAMA_SWAP_CONFIG_OWNER" -g "$LLAMA_SWAP_CONFIG_OWNER_GROUP" "$src" "$dst" 2>/dev/null \
+    || sudo install -m "$LLAMA_SWAP_CONFIG_MODE" -o "$LLAMA_SWAP_CONFIG_OWNER" -g "$LLAMA_SWAP_CONFIG_OWNER_GROUP" "$src" "$dst" \
+    || { rm -f "$src"; error "could not install ${dst}"; }
+  rm -f "$src"
+}
+
+# Both installation paths call this, so nothing else decides who owns the file.
+converge_config_ownership() {
+  step "Converging config ownership (owner ${LLAMA_SWAP_CONFIG_OWNER}, mode ${LLAMA_SWAP_CONFIG_MODE}/${LLAMA_SWAP_CONFIG_DIR_MODE})"
+
+  # A non-root service user reads this file itself, so mode 600 must not be
+  # pushed onto a unit this script may not have rendered. Locking the service
+  # out of its own config is not a trade this script will make silently, and it
+  # cannot guess which group that service belongs to.
+  local svc_uid
+  svc_uid="$(id -u "$LLAMA_SWAP_USER" 2>/dev/null || printf '%s' "$LLAMA_SWAP_USER")"
+  if [[ "$svc_uid" != "0" && "$svc_uid" != "$LLAMA_SWAP_CONFIG_OWNER_UID" ]]; then
+    warn "llama-swap runs as ${LLAMA_SWAP_USER}, not as root or ${LLAMA_SWAP_CONFIG_OWNER} — leaving the config's ownership alone."
+    warn "If ${CONFIG_FILE} is not writable for ${LLAMA_SWAP_CONFIG_OWNER}, either of:"
+    warn "  sudo chown ${LLAMA_SWAP_CONFIG_OWNER} ${CONFIG_FILE} && sudo setfacl -m u:${LLAMA_SWAP_USER}:r ${CONFIG_FILE}"
+    warn "  sudo chown ${LLAMA_SWAP_CONFIG_OWNER} ${CONFIG_FILE} && sudo chmod 640 ${CONFIG_FILE}   # group-readable — check for apiKeys first"
+    warn "Set LLAMA_SWAP_USER=root (the default) and re-run to get the ownership model this script converges by."
+    return 0
+  fi
+
+  converge_config_path "$CONFIG_DIR" "$LLAMA_SWAP_CONFIG_DIR_MODE" "Config dir"
+  converge_config_path "$CONFIG_FILE" "$LLAMA_SWAP_CONFIG_MODE" "Config file"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # CHECK FOR EXISTING INSTALLATION
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -288,7 +466,14 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
       warn "Service is not running. Start with: sudo systemctl start llama-swap"
     fi
     if [[ -f "$CONFIG_FILE" ]]; then
-      success "Config file found at ${CONFIG_FILE}"
+      success "Config file found at ${CONFIG_FILE} ($(stat -c '%U:%G %a' "$CONFIG_FILE"))"
+      # The same test the Gufo/TensorFold gate applies: what matters is whether
+      # the sync that runs later can replace this file, and it replaces it by
+      # renaming through the directory. --check reads, it never fixes.
+      if [[ ! -w "$CONFIG_FILE" && ! -w "$CONFIG_DIR" ]]; then
+        warn "Config is not writable by $(id -un): re-run this script without --check to converge ownership, or"
+        warn "  sudo chown ${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP} \"${CONFIG_DIR}\" \"${CONFIG_FILE}\" && sudo chmod ${LLAMA_SWAP_CONFIG_MODE} \"${CONFIG_FILE}\""
+      fi
     else
       warn "Config file not found at ${CONFIG_FILE}"
     fi
@@ -322,13 +507,13 @@ if [[ -f "$SERVICE_FILE" ]]; then
     read -rp "    Re-install and update binary? [y/N] " answer
     if [[ "${answer,,}" != "y" ]]; then
       info "Keeping existing binary and config.yaml; converging the unit."
-      converge_existing_unit
+      converge_existing_install
       exit 0
     fi
   else
     info "Non-interactive: keeping existing binary and config.yaml; converging the unit."
     info "Re-run with --interactive to be asked, or --force to re-install and update the binary."
-    converge_existing_unit
+    converge_existing_install
     exit 0
   fi
   # Stop and disable existing service before re-install
@@ -353,7 +538,10 @@ fi
 
 step "Creating directories at ${LLAMA_SWAP_DIR}"
 
+# Ownership is converged before anything is written into it, so the render
+# below lands on a directory the invoking user can write into without sudo.
 sudo mkdir -p "$CONFIG_DIR"
+converge_config_path "$CONFIG_DIR" "$LLAMA_SWAP_CONFIG_DIR_MODE" "Config dir"
 # Must exist before the unit references it (llama-swap fails on a missing --config-dir).
 sudo install -d -m 755 "$LLAMA_SWAP_FRAGMENT_DIR"
 success "Directories ready."
@@ -456,14 +644,25 @@ if [[ -f "$CONFIG_FILE" ]]; then
 else
   export LLAMA_SWAP_HEALTH_TIMEOUT LLAMA_SWAP_LOG_LEVEL LLAMA_SWAP_START_PORT LLAMA_SWAP_GLOBAL_TTL
 
-  envsubst '${LLAMA_SWAP_HEALTH_TIMEOUT} ${LLAMA_SWAP_LOG_LEVEL} ${LLAMA_SWAP_START_PORT} ${LLAMA_SWAP_GLOBAL_TTL}' \
-    < "${TEMPLATE_DIR}/config.yaml" \
-    | sudo tee "$CONFIG_FILE" > /dev/null
-
-  sudo chmod 644 "$CONFIG_FILE"
+  # Rendered into a temp file, then installed with the ownership this script's
+  # rule asks for. `sudo tee` is what used to make every later run read-only
+  # for the operator, and `chmod 644` afterwards leaked whatever apiKeys the
+  # box picked up.
+  rendered_config="$(mktempfile config.yaml)"
+  # shellcheck disable=SC2016  # envsubst wants the literal variable list
+  if ! envsubst '${LLAMA_SWAP_HEALTH_TIMEOUT} ${LLAMA_SWAP_LOG_LEVEL} ${LLAMA_SWAP_START_PORT} ${LLAMA_SWAP_GLOBAL_TTL}' \
+    < "${TEMPLATE_DIR}/config.yaml" > "$rendered_config"; then
+    error "Rendering ${TEMPLATE_DIR}/config.yaml failed"
+  fi
+  install_config_file "$rendered_config" "$CONFIG_FILE"
   success "Config file created with all available options documented."
-  info "Edit ${CONFIG_FILE} to customize model configurations."
+  info "Edit ${CONFIG_FILE} to customize model configurations. (owner ${LLAMA_SWAP_CONFIG_OWNER}, mode ${LLAMA_SWAP_CONFIG_MODE})"
 fi
+
+# The generation block above installs a fresh file with the right ownership;
+# this is what converges one that was already there (--force, or a box that
+# predates the rule). It is a no-op when the file is already correct.
+converge_config_ownership
 
 # ─────────────────────────────────────────────────────────────────────────────
 # GENERATE AND INSTALL SYSTEMD SERVICE
@@ -550,6 +749,7 @@ echo -e "  ${BOLD}OpenAI API${RESET}        http://localhost:${LLAMA_SWAP_PORT}/
 echo -e "  ${BOLD}Health check${RESET}      http://localhost:${LLAMA_SWAP_PORT}/health"
 echo -e "  ${BOLD}Running models${RESET}    http://localhost:${LLAMA_SWAP_PORT}/running"
 echo -e "  ${BOLD}Config file${RESET}       ${CONFIG_FILE}"
+echo -e "  ${BOLD}Config owner${RESET}      ${LLAMA_SWAP_CONFIG_OWNER}:${LLAMA_SWAP_CONFIG_OWNER_GROUP} (mode ${LLAMA_SWAP_CONFIG_MODE}; the service reads it as ${LLAMA_SWAP_USER})"
 echo -e "  ${BOLD}Config fragments${RESET}  ${LLAMA_SWAP_FRAGMENT_DIR}"
 echo -e "  ${BOLD}Service file${RESET}      ${SERVICE_FILE}"
 echo -e "  ${BOLD}Binary${RESET}            ${LLAMA_SWAP_BIN_PATH} (${INSTALLED_VERSION})"
