@@ -435,11 +435,72 @@ else
   GUFO_TARGETS=("$GUFO_VARIANT")
 fi
 
+
 # ── The per-variant constants, with the operator's overrides winning ─────────
 # Everything the legacy scripts hard-coded is a getter here, in the same shape:
 # `override wins, else the table`. Nothing is derived from anything else.
+#
+# ── Why the snapshot below exists ────────────────────────────────────────────
+# The shape that leaks is `GUFO_QUANT="${GUFO_QUANT:-<table>}"` inside a
+# function a loop calls three times: row 1's answer is sitting in the variable
+# by the time row 2 arrives, and row 2 reads it back as though the operator had
+# asked for it. `--variant all` rendering row 1's repo into every stack is
+# exactly that. Telling the next author to "remember to reset the globals" does
+# not fix the lever added next week, so the fix is structural instead: snapshot
+# what the run *started* with, and restore every scoped name from that snapshot
+# at the top of each iteration. `${X:-table}` can then only ever see the
+# operator or the table — an iteration's answer is never written back, so it is
+# not reachable.
+
+# Every name gufo_variant_vars owns. A name is scoped if the iteration gives it
+# an answer, including the ones derived from an answer (MODEL_CACHE_DIR is not
+# an operator lever, but last iteration's is wrong all the same).
+GUFO_SCOPED_VARS=(
+  GUFO_VARIANT_NAME GUFO_TITLE GUFO_MODEL_NAME GUFO_CONTAINER GUFO_PORT
+  GUFO_HEALTH_TIMEOUT PROJECT_DIR STATE_DIR GUFO_MODEL_REPO GUFO_QUANT
+  GUFO_MODEL_CACHE_NAME MODEL_CACHE_DIR GUFO_MODEL_REVISION GUFO_SHARD_PATTERN
+  GUFO_MMPROJ_PATTERN GUFO_MMPROJ_MODE GUFO_DRAFT_REPO GUFO_DRAFT_PATTERN
+  GUFO_OPTIONAL_FILES_ENTRY GUFO_SPEC_ARGS GUFO_CONTEXT_WINDOW GUFO_SESSIONS
+  GUFO_SHM_SIZE GUFO_CACHE_DISK_STAGING_BYTES GUFO_CACHE_RAM_BYTES
+  GUFO_VARIANT_GATE_GB GUFO_VARIANT_SHARED_GB GUFO_VARIANT_MMPROJ_GB
+  GUFO_VARIANT_MIN_FREE GUFO_VARIANT_NOTES GUFO_INPUT GUFO_REASONING
+  GUFO_ALIASES
+)
+declare -gA GUFO_RUN_SNAPSHOT=()
+
+# Take the snapshot once, from the parsed-and-defaulted values, before the first
+# variant resolves anything.
+gufo_snapshot_run_values() {
+  local key
+  GUFO_RUN_SNAPSHOT=()
+  for key in "${GUFO_SCOPED_VARS[@]}"; do
+    if [[ -v "$key" ]]; then GUFO_RUN_SNAPSHOT["$key"]="${!key}"; fi
+  done
+}
+
+# Back to "the state this run arrived with". An unset name is unset again, so
+# the `:-` fallbacks see the table and not a leftover.
+gufo_restore_run_values() {
+  local key
+  for key in "${GUFO_SCOPED_VARS[@]}"; do
+    if [[ -v GUFO_RUN_SNAPSHOT["$key"] ]]; then
+      printf -v "$key" '%s' "${GUFO_RUN_SNAPSHOT[$key]}"
+    else
+      unset "$key"
+    fi
+  done
+}
+
+# Called here, once, because bash runs a function definition when it reaches it
+# and a call before line 512 would have been "command not found". Everything
+# that decides what a variant *is* runs after this line.
+gufo_snapshot_run_values
+
 gufo_variant_vars() {
   local v="$1"
+  # First statement on purpose: every line below is a `x="${x:-table}"` shape,
+  # and this is what makes that shape mean one variant.
+  gufo_restore_run_values
   GUFO_VARIANT_NAME="$v"
   GUFO_TITLE="$(gufo_variant_get "$v" title)"
   GUFO_MODEL_NAME="$(gufo_variant_get "$v" model_name)"
@@ -1142,7 +1203,9 @@ fi
 if [[ "$VARIANT_ALL" == "1" ]]; then
   echo -e "${BOLD}=== every variant converged, in table order ===${RESET}"
   for v in "${GUFO_TARGETS[@]}"; do
-    echo -e "  ${v}: ${GUFO_VARIANT_NOTES:-}"
+    # Ask the table per line. $GUFO_VARIANT_NOTES is whatever the last iteration
+    # resolved, so printing it here showed the same variant's prose three times.
+    echo -e "  ${v}: $(gufo_variant_get "$v" notes)"
   done
 fi
 echo
