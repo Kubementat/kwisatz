@@ -206,14 +206,26 @@ scripts:
     # for what is still missing. Do not enable together with the
     # TensorFold/Spark entries.
     args: ['--variant', 'qwen38-flash']
-  # The other two rows of the same table, for a box that serves them too: the
-  # same task, a different --variant, and a different port because the host
-  # network has no room for two engines on one port (8901 Flash-Next, 8902 the
-  # 27B, 8903 Qwen4-35B-A3B).
-  #   args: ['--variant', 'qwen38-27b']        # ~45 GB free disk
-  #   args: ['--variant', 'qwen4-35b-a3b']     # ~41 GB free disk, needs Gufo 0.40.0
-  # All three at once: `args: ['--variant', 'all']`, which converges them
-  # sequentially, cheapest checkpoint first.
+  # Serving more than one variant from this entry: `scripts:` is a mapping keyed
+  # by the script name, so this task can have exactly ONE entry and a second
+  # `args:` line is not something the schema lets you write. Two ways:
+  #
+  #   args: ['--variant', 'all']   # every row of the table, one run, cheapest
+  #                                # checkpoint first, each on its own port
+  #                                # (8901 Flash-Next, 8902 the 27B, 8903
+  #                                # Qwen4 — the host network has no room for
+  #                                # two engines on one port)
+  #
+  # ... or the two legacy scripts as their own entries
+  # (`setup-gufo-strix-halo-qwen38-flash.sh`, `setup-gufo-strix-halo-qwen38-27b.sh`),
+  # which are separate keys and stay separately manageable.
+  #
+  # What does NOT work here is `args: []`: --variant is required, so an entry
+  # that omits it runs the task and collects its error. The rows above the
+  # table's other two are `qwen38-27b` (~45 GB free disk) and
+  # `qwen4-35b-a3b` (~41 GB, and it needs Gufo 0.40.0), so once a single-variant
+  # run is known good you can move one entry to `--variant all` or name one of
+  # those instead of enabling the task twice.
   #
   # Two stacks resident is where the arithmetic stops being obvious: both at
   # UD-Q4_K_XL is 119.9 GiB of weights against a 120 GiB aperture, so install
