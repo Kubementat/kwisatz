@@ -72,9 +72,11 @@ REPO_ROOT="${SCRIPT_DIR}/.."
 
 # shellcheck source=../lib/helpers.sh
 source "${SCRIPT_DIR}/../lib/helpers.sh"
-# Same reason as in setup-strix-halo-tuning.sh: assign the floor before the
-# helper publishes its own 125 default, or the override is inert.
-STRIX_MIN_RAM_GIB="${STRIX_MIN_RAM_GIB:-120}"
+# The RAM floor (STRIX_MIN_RAM_GIB, default 120 GiB of reported MemTotal) is
+# published by lib/strix-halo-helper.sh and deliberately not re-specified here:
+# this script used to assign 120 before sourcing a library that published 125,
+# so the value a bare `source` saw and the value a run used were different
+# numbers for the same gate. Set the variable in the environment to move it.
 # shellcheck source=../lib/strix-halo-helper.sh
 source "${SCRIPT_DIR}/../lib/strix-halo-helper.sh"
 # shellcheck source=../lib/gufo-variants.sh

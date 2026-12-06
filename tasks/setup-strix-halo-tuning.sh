@@ -67,16 +67,18 @@ TEMPLATE_DIR="${SCRIPT_DIR}/../templates/strix-halo-tuning"
 
 # shellcheck source=../lib/helpers.sh
 source "${SCRIPT_DIR}/../lib/helpers.sh"
-# Floor the Strix Halo gate compares MemTotal against. Assigned BEFORE the
-# helper is sourced, because the helper publishes its own default (125) at
-# source time and its "${VAR:-125}" form would leave that value standing.
+# Floor the Strix Halo gate compares MemTotal against, published by
+# lib/strix-halo-helper.sh (STRIX_MIN_RAM_GIB, default 120 GiB of *reported*
+# MemTotal) and not re-specified here.
 #
-# 125 was a stand-in for "this is the 128 GiB SKU", but MemTotal is not the
-# physical part: with the BIOS carve-out set correctly the same machine reports
-# ~124 GiB once the kernel and the display have taken their share, so 125
-# refused a correctly configured 128 GiB box. 120 keeps the 32 GiB and 64 GiB
-# SKUs out, which is what the floor is for.
-STRIX_MIN_RAM_GIB="${STRIX_MIN_RAM_GIB:-120}"
+# It used to be: this script assigned 120 before sourcing a library that
+# published 125, so a run and a bare `source` disagreed about one gate. The
+# number itself was also wrong — 125 stood in for "the 128 GiB SKU", but
+# MemTotal is not the physical part: with the BIOS carve-out set correctly the
+# same machine reports ~124 GiB once the kernel and the display have taken their
+# share, so 125 refused a correctly configured 128 GiB box. 120 keeps the 32 GiB
+# and 64 GiB SKUs out, which is what the floor is for. Set STRIX_MIN_RAM_GIB in
+# the environment to move it.
 # shellcheck source=../lib/strix-halo-helper.sh
 source "${SCRIPT_DIR}/../lib/strix-halo-helper.sh"
 

@@ -89,7 +89,7 @@ fi
 # plain `source` outside a task, where no task defaults exist — gets the same
 # numbers rather than an unbound variable in the middle of an error message.
 STRIX_MIN_KERNEL="${STRIX_MIN_KERNEL:-6.18.9}"
-STRIX_MIN_RAM_GIB="${STRIX_MIN_RAM_GIB:-125}"
+STRIX_MIN_RAM_GIB="${STRIX_MIN_RAM_GIB:-120}"
 
 # =============================================================================
 # TASK-DIR RESOLUTION
@@ -318,10 +318,19 @@ strix_hal_gpu() {
 # rely on. A 6.19-rc is *newer*, so it passes — string comparison would have
 # got that wrong, which is why this goes through strix_version_ge.
 #
-# RAM: 125 GiB of the 128 GiB SKU is the floor. Smaller memory parts cannot
-# hold the model plus the GPU reserve plus everything the host already needs,
-# so a task that boots on 64 GiB and silently OOM-kills mid-session has failed
-# at planning time, not at runtime.
+# RAM: 120 GiB of *reported* MemTotal is the floor, and the number is picked
+# against what a machine reports rather than the part soldered onto it. 125 GiB
+# read as "the 128 GiB SKU", but MemTotal is not that part: once the kernel and
+# the display have taken their share, a correctly configured 128 GiB box says
+# ~124 GiB, so 125 refused a machine the recipe fits. 120 still keeps the 32 GiB
+# and 64 GiB SKUs out, which is what a RAM floor is for — a task that boots on
+# 64 GiB and silently OOM-kills mid-session has failed at planning time, not at
+# runtime.
+#
+# Both callers assigned 120 before sourcing this file, so 125 was only ever
+# reachable from a plain `source` — i.e. from the one path whose defaults are
+# supposed to be the real ones, and which no task ever took. The two numbers are
+# the same number now, on purpose, so nothing has to assign first to agree.
 strix_require_kernel_and_ram() {
   STRIX_KERNEL_OK=0
   STRIX_RAM_OK=0
@@ -2340,7 +2349,7 @@ if ! declare -F strix_status_gpu > /dev/null 2>&1; then
       STRIX_RAM_TOTAL_GIB="$(awk '/MemTotal/ {print int($2/1048576)}' /proc/meminfo 2>/dev/null)"
     fi
     if [[ -n "$STRIX_RAM_TOTAL_GIB" ]]; then
-      if ((STRIX_RAM_TOTAL_GIB >= ${STRIX_MIN_RAM_GIB:-125})); then
+      if ((STRIX_RAM_TOTAL_GIB >= STRIX_MIN_RAM_GIB)); then
         STRIX_RAM_OK=1
       else
         STRIX_RAM_OK=0
@@ -2354,7 +2363,7 @@ if ! declare -F strix_status_gpu > /dev/null 2>&1; then
     echo -e "  ${BOLD}Kernel:${RESET}      ${STRIX_KERNEL_HAVE:-?} ${BOLD}/${RESET} ${STRIX_KERNEL_WANT:-?} required   $(
       [[ "${STRIX_KERNEL_OK:-0}" == "1" ]] && echo "${GREEN}ok${RESET}" || echo "${RED}too old${RESET}")"
     echo -e "  ${BOLD}RAM:${RESET}           ${STRIX_RAM_TOTAL_GIB:-?} GiB total ($(
-      [[ "${STRIX_RAM_OK:-0}" == "1" ]] && echo "${GREEN}ok${RESET}" || echo "${YELLOW}below the ${STRIX_MIN_RAM_GIB:-125} GiB floor${RESET}"))"
+      [[ "${STRIX_RAM_OK:-0}" == "1" ]] && echo "${GREEN}ok${RESET}" || echo "${YELLOW}below the ${STRIX_MIN_RAM_GIB} GiB floor${RESET}"))"
   }
 fi
 
