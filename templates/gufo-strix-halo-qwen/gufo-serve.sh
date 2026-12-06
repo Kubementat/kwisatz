@@ -54,6 +54,23 @@ fi
 GUFO_SPEC_ARGS_IN_ENV="${GUFO_SPEC_ARGS+set}"
 GUFO_SPEC_ARGS_FROM_ENV="${GUFO_SPEC_ARGS-}"
 
+# Sessions and context follow the same rule as GUFO_SPEC_ARGS, and for the same
+# reason: `source` below overwrites whatever was in the environment, so with no
+# catch the file's copy won and "serve this once with two sessions" required
+# editing the very file that tells you not to. What the environment holds when
+# llama-swap execs this wrapper is a decision about THIS serve; the file is what
+# the last render decided.
+#
+# Both names are printed as they are, because they are two names in two layers
+# and pretending otherwise is how a reader ends up setting the wrong one: this
+# file's key is GUFO_CONTEXT_LENGTH, and GUFO_CONTEXT_WINDOW is the task's own
+# environment lever, consumed when these files are rendered. The serve line gets
+# the first; the second is what a re-run converges to.
+GUFO_SESSIONS_IN_ENV="${GUFO_SESSIONS+set}"
+GUFO_SESSIONS_FROM_ENV="${GUFO_SESSIONS-}"
+GUFO_CONTEXT_LENGTH_IN_ENV="${GUFO_CONTEXT_LENGTH+set}"
+GUFO_CONTEXT_LENGTH_FROM_ENV="${GUFO_CONTEXT_LENGTH-}"
+
 # shellcheck source=/dev/null
 source "${GUFO_ENV_FILE}"
 
@@ -64,7 +81,20 @@ if [[ "${GUFO_SPEC_ARGS_IN_ENV}" == "set" ]]; then
   fi
   GUFO_SPEC_ARGS="${GUFO_SPEC_ARGS_FROM_ENV}"
 fi
+if [[ "${GUFO_SESSIONS_IN_ENV}" == "set" && "${GUFO_SESSIONS_FROM_ENV}" != "${GUFO_SESSIONS:-}" ]]; then
+  printf 'gufo-serve.sh: GUFO_SESSIONS is "%s" in the environment, not "%s" as %s holds it — serving the environment value\n' \
+    "${GUFO_SESSIONS_FROM_ENV:-<empty>}" "${GUFO_SESSIONS:-<empty>}" "${GUFO_ENV_FILE}" >&2
+  GUFO_SESSIONS="${GUFO_SESSIONS_FROM_ENV}"
+fi
+if [[ "${GUFO_CONTEXT_LENGTH_IN_ENV}" == "set" \
+  && "${GUFO_CONTEXT_LENGTH_FROM_ENV}" != "${GUFO_CONTEXT_LENGTH:-}" ]]; then
+  printf 'gufo-serve.sh: GUFO_CONTEXT_LENGTH is "%s" in the environment, not "%s" as %s holds it — serving the environment value\n' \
+    "${GUFO_CONTEXT_LENGTH_FROM_ENV:-<empty>}" "${GUFO_CONTEXT_LENGTH:-<empty>}" "${GUFO_ENV_FILE}" >&2
+  GUFO_CONTEXT_LENGTH="${GUFO_CONTEXT_LENGTH_FROM_ENV}"
+fi
 unset GUFO_SPEC_ARGS_IN_ENV GUFO_SPEC_ARGS_FROM_ENV
+unset GUFO_SESSIONS_IN_ENV GUFO_SESSIONS_FROM_ENV
+unset GUFO_CONTEXT_LENGTH_IN_ENV GUFO_CONTEXT_LENGTH_FROM_ENV
 
 # ── Defaults that only exist so a hand-edited .env cannot crash this ──────────
 PORT="${PORT:-${GUFO_PORT_DEFAULT}}"

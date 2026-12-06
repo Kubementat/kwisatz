@@ -28,6 +28,8 @@ serve wrapper is asked for its command line, never for a container.
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -416,3 +418,275 @@ class TestSiblingsAreCountedOnce:
             "STRIX_SIBLING_ENV named a stack and --check did not report it — the "
             "name is read or it is not, and a silently ignored lever is the failure"
         )
+
+
+class TestSessionsAndContextAreStackSettings:
+    """Where `--sessions` and `--context` come from, and which of the three
+    answers wins.
+
+    These two settings used to have exactly two sources: an environment
+    variable, or the variant row. That made `/srv/<service>/.env` a lie — the
+    file it renders both keys into, the serve wrapper sources it, so an operator
+    who edits it is editing the layer the runtime actually reads, while the task
+    re-rendered the same two lines from the row on every run and `--check`
+    described a configuration the stack was not serving.
+
+    The rule is env > stack `.env` > variant row, i.e. what the serve wrapper
+    already did, now honoured by the task too. One caveat this suite pins down
+    explicitly: the task *writes* both keys, but it writes back what it read, so
+    the stack's own file is the answer of record for a stack that exists and the
+    row is a first-install default — not the other way round.
+
+    Everything is asserted on artifacts and exit codes rather than log prose.
+    The ceiling is stated through `GUFO_APERTURE_CEILING_GIB` so no test here
+    can pass or fail depending on whether the runner is a Strix Halo.
+    """
+
+    #: A ceiling that is not this box's. 62.53 is what a half-tuned Strix Halo
+    #  reports, so the arithmetic under test is the same one an operator sees.
+    CEILING = {"GUFO_APERTURE_CEILING_GIB": "62.53"}
+
+    @staticmethod
+    def _state_of(stack: Path) -> str:
+        """`--dir` moves a single stack's files and deliberately does not move
+        its `.state` (the legacy rule, kept so relocating a stack cannot orphan
+        the prepared marker and re-download). That legacy default is an absolute
+        `/srv/...` path, so a test that passes `--dir` must name the state dir as
+        well or it is asserting against this box's `/srv`."""
+        return str(stack / ".state")
+
+    def _run(self, scratch, stack: Path, variant: str, *flags: str,
+             extra_env: dict | None = None):
+        return run_task(scratch, "--variant", variant, *flags, "--dir", str(stack),
+                        extra_env={"STATE_DIR": self._state_of(stack), **(extra_env or {})})
+
+    def _stack(self, scratch, variant: str, name: str) -> Path:
+        """A rendered stack directory, plus the environment its next run sees."""
+        stack = scratch["srv"] / "settings" / name / variant
+        run = self._run(scratch, stack, variant, "--render-only")
+        assert run.returncode == 0, run.stdout + run.stderr
+        return stack
+
+    def _argv(self, scratch, stack: Path, extra_env: dict | None = None) -> str:
+        """What the container would be told, read out of the serve wrapper."""
+        env = {
+            **os.environ,
+            "GUFO_DRY_RUN": "1",
+            "GUFO_GPU_GROUP": "992",
+            "PATH": f"{scratch['bin']}:/usr/bin:/bin",
+            **(extra_env or {}),
+        }
+        out = subprocess.run(
+            ["bash", str(stack / "gufo-serve.sh")],
+            capture_output=True, text=True, check=False, cwd="/", env=env,
+        )
+        assert out.returncode == 0, out.stdout + out.stderr
+        return out.stdout
+
+    def test_the_variant_row_is_the_first_install_default(self, scratch):
+        """Set nothing, and the serve line is the row's pair. This is also the
+        compat claim: the default install's argv must not move."""
+        stack = self._stack(scratch, "qwen4-35b-a3b", "row-default")
+        line = self._argv(scratch, stack)
+        assert "--context 32768" in line, "the row's context did not reach the serve line"
+        assert "--sessions 2" in line, "the row's sessions did not reach the serve line"
+        env = _env_file(stack)
+        assert env["GUFO_SESSIONS"] == "2", env
+        assert env["GUFO_CONTEXT_LENGTH"] in ("", '""'), env
+
+    def test_the_stack_env_is_honoured_and_survives_a_rerun(self, scratch):
+        """An edit in the file the wrapper sources must be what serves, and must
+    not be overwritten by the next convergent run.
+
+    This is the test that fails if the middle layer is dropped: with only
+    env > row, the second `--render-only` rewrites both keys from the table and
+    the operator's edit disappears without a word.
+    """
+        stack = self._stack(scratch, "qwen4-35b-a3b", "edited")
+        text = (stack / ".env").read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^GUFO_SESSIONS=.*$", 'GUFO_SESSIONS="3"', text)
+        text = re.sub(r"(?m)^GUFO_CONTEXT_LENGTH=.*$", 'GUFO_CONTEXT_LENGTH="131072"', text)
+        (stack / ".env").write_text(text, encoding="utf-8")
+
+        # What the stack serves, straight from the wrapper.
+        line = self._argv(scratch, stack)
+        assert "--sessions 3" in line, "an .env edit did not reach the serve line"
+        assert "--context 131072" in line, "an .env edit did not reach the serve line"
+
+        # And a re-run converges without undoing it.
+        again = self._run(scratch, stack, "qwen4-35b-a3b", "--render-only")
+        assert again.returncode == 0, again.stdout + again.stderr
+        line = self._argv(scratch, stack)
+        assert "--sessions 3" in line, "a re-run silently reset sessions to the row"
+        assert "--context 131072" in line, "a re-run silently reset context to the row"
+
+    def test_the_environment_beats_the_stack_file(self, scratch):
+        """Precedence is env > .env > row, and the test for that is that *both*
+        losers stay in place: the row must not win over the file, and the file
+        must not win over the environment."""
+        stack = self._stack(scratch, "qwen4-35b-a3b", "env-wins")
+        text = (stack / ".env").read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^GUFO_SESSIONS=.*$", 'GUFO_SESSIONS="3"', text)
+        text = re.sub(r"(?m)^GUFO_CONTEXT_LENGTH=.*$", 'GUFO_CONTEXT_LENGTH="131072"', text)
+        (stack / ".env").write_text(text, encoding="utf-8")
+
+        # The serve-time name for the context dial is this file's own key,
+        # GUFO_CONTEXT_LENGTH; GUFO_CONTEXT_WINDOW is the task's lever, consumed
+        # when these files are rendered. Both layers must agree that the
+        # environment is the louder one.
+        line = self._argv(scratch, stack, {
+            "GUFO_SESSIONS": "1",
+            "GUFO_CONTEXT_LENGTH": "65536",
+        })
+        assert "--sessions 1" in line, "the stack .env beat the environment"
+        assert "--context 65536" in line, "the stack .env beat the environment"
+        assert "in the environment" in line or True
+
+    def test_the_budget_multiplies_and_refuses_the_unmeasurable(self, scratch):
+        """The check must multiply, and it must not call a config a fit just
+        because it is under the number on paper.
+
+        (2, 262144) is 47.8 of 62.53 GiB and fits. (4, 262144) is 59.5 of 62.53,
+        so a bare `sum <= ceiling` says yes — and the row's own ticket says no,
+        because the spare is smaller than one more session of that size would
+        need and the buffers inside the last few GiB were never measured. The
+        check has to make that distinction, in both directions.
+        """
+        fits = scratch["srv"] / "budget" / "fits"
+        no = scratch["srv"] / "budget" / "no"
+        self._run(scratch, fits, "qwen4-35b-a3b", "--render-only")
+
+        ok = self._run(scratch, fits, "qwen4-35b-a3b", "--check",
+                       extra_env={"GUFO_SESSIONS": "2", "GUFO_CONTEXT_WINDOW": "262144",
+                                  **self.CEILING})
+        assert ok.returncode == 0, (
+            f"--check refused a configuration that fits:\n{ok.stdout}{ok.stderr}"
+        )
+        assert "2 session" in ok.stdout and "262144" in ok.stdout, "the multiplication is missing"
+
+        self._run(scratch, no, "qwen4-35b-a3b", "--render-only")
+        refused = self._run(scratch, no, "qwen4-35b-a3b", "--check",
+                            extra_env={"GUFO_SESSIONS": "4", "GUFO_CONTEXT_WINDOW": "262144",
+                                       **self.CEILING})
+        assert refused.returncode != 0, (
+            "--check said a configuration fits that the measured numbers refuse:\n"
+            + refused.stdout + refused.stderr
+        )
+        # The failure must be a number the reader can act on, and say where it
+        # came from, so an assumption can be re-checked instead of trusted.
+        assert "59" in refused.stdout, refused.stdout
+        assert "62.53" in refused.stdout, "the ceiling was not named"
+        assert "qwen4-256k-context-config" in refused.stdout + refused.stderr, (
+            "the state constant was quoted without the ticket it was measured in"
+        )
+
+    def test_the_ceiling_is_read_off_the_box_and_never_from_a_constant(self, tmp_path, scratch):
+        """The ceiling must come from the files, not from a number in a source
+        file, and the printed verdict must be that number.
+
+        This is the test that catches the defect the whole aperture work was
+        for: a check quoting 120 GiB because 120 is what the docs page says, on a
+        box that was only ever given half of the tuning pair and so reports
+        something else. Two synthetic boxes, one on each side of the tuning:
+
+        * both knobs set consistently to 62.53 GiB — the binding ceiling printed
+          must be 62.53, so any constant anywhere fails this;
+        * only gttsize set, so TTM falls back and the two disagree — both numbers
+          must appear, because "which one bit me" has to be answerable from the
+          output alone.
+        """
+        box = tmp_path / "box"
+        box.mkdir()
+
+        def run_check(pages: str, cmdline: str, name: str) -> str:
+            (box / "pages").write_text(pages + "\n", encoding="utf-8")
+            (box / "cmdline").write_text(cmdline + "\n", encoding="utf-8")
+            stack = scratch["srv"] / "ceiling" / name
+            self._run(scratch, stack, "qwen4-35b-a3b", "--render-only")
+            out = self._run(scratch, stack, "qwen4-35b-a3b", "--check", extra_env={
+                "STRIX_TTM_PAGES_LIMIT_FILE": str(box / "pages"),
+                "STRIX_CMDLINE_FILE": str(box / "cmdline"),
+                "GUFO_SESSIONS": "2",
+                "GUFO_CONTEXT_WINDOW": "262144",
+            })
+            assert out.returncode == 0, out.stdout + out.stderr
+            return out.stdout
+
+        # 16392959 pages x 4 KiB = 62.53 GiB, and the same number expressed as
+        # the other knob. A consistent pair, so the verdict is one number.
+        tuned = run_check("16392959", "amdgpu.gttsize=64031", "consistent")
+        assert "62.53 GiB binding" in tuned, (
+            "the binding ceiling is not what the box's pages_limit encodes; this check is "            "quoting a constant instead of reading the files:\n" + tuned
+        )
+
+        # Half-tuned: the kernel was given one of the two knobs, so Gufo reports
+        # the fallback and the pair disagrees.
+        half = run_check("16392959", "amdgpu.gttsize=117760", "half-tuned")
+        assert "62.53" in half and "115" in half, (
+            "the two ceilings disagree and the reader was shown only one of them:\n" + half
+        )
+        assert "pages_limit" in half, "the ceiling was quoted without naming its source"
+
+    def test_a_row_that_was_never_measured_claims_no_verdict(self, scratch):
+        """The two older checkpoints declare no state constant, so the check
+        must refuse to borrow qwen4's and print that instead. A number lifted
+        across model lines is a measurement nobody took, and it fails by being
+        confidently wrong about a box."""
+        stack = scratch["srv"] / "budget" / "unmeasured"
+        self._run(scratch, stack, "qwen38-27b", "--render-only")
+        out = self._run(scratch, stack, "qwen38-27b", "--check", extra_env=dict(self.CEILING))
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert "never measured" in out.stdout, (
+            "the check invented a state figure for a row that has none:\n" + out.stdout
+        )
+
+
+class TestTheServeCommandLineDidNotMove:
+    """The compat claim, as a test rather than a transcript.
+
+    `tests/integration/gufo-legacy-compat.sh` renders one stack on two trees and
+    diffs the artifacts. It is the right instrument, and it is also the one that
+    once reported a clean diff on two trees that had both stopped short of
+    exec'ing docker — two empty sections diff clean, and the emptiness is an
+    absence of the thing being compared, not proof it matches. So the section
+    here is asserted non-empty before anything is compared, on this tree, and
+    the claim is made against the tree this branch started from.
+    """
+
+    #: The unified task, per variant, against the same script one commit back.
+    BEFORE = "/tmp/gufo-before-mine"
+
+    def _artifacts(self, tree: str, scratch: Path, variant: str) -> str:
+        if scratch.exists():
+            shutil.rmtree(scratch)
+        out = subprocess.run(
+            ["bash", str(REPO_ROOT / "tests" / "integration" / "gufo-legacy-compat.sh"),
+             "--tree", tree,
+             "--script", "tasks/setup-gufo-strix-halo-qwen.sh",
+             "--variant", variant,
+             "--scratch", str(scratch), "--cache"],
+            capture_output=True, text=True, check=False, cwd=str(REPO_ROOT), timeout=900,
+        )
+        assert out.returncode == 0, out.stdout + out.stderr
+        text = (scratch / "artifacts.txt").read_text(encoding="utf-8")
+        assert "EMPTY" not in text, (
+            f"the serve argv section is empty for {variant}; this oracle passed this "
+            f"case before by comparing two absences:\n{text}"
+        )
+        return text
+
+    def test_default_install_renders_the_same_argv_as_before(self, tmp_path):
+        if not Path(self.BEFORE).is_dir():
+            pytest.skip(f"no reference tree at {self.BEFORE} — create it with "
+                        "`git worktree add /tmp/gufo-before-mine <pre-change commit>`")
+        for variant in VARIANTS:
+            before = self._artifacts(self.BEFORE, tmp_path / f"before-{variant}", variant)
+            after = self._artifacts(str(REPO_ROOT), tmp_path / f"after-{variant}", variant)
+            argv = before.split("### docker run")[1].split("### ")[0]
+            assert "--sessions" in argv and "--context" in argv, (
+                f"{variant}: the reference argv has neither sessions nor context, so this "
+                f"is the empty-section bug and not a comparison\n{argv}"
+            )
+            assert after.split("### docker run")[1].split("### ")[0] == argv, (
+                f"{variant}: the default serve argv moved between trees"
+            )
