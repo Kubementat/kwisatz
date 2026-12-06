@@ -236,3 +236,44 @@ Landed on this branch. What the verification actually showed, because
   test_doctor_turns_a_shared_port_into_a_to_fix_item` fails on this machine
   because a live container named `buzz` publishes 127.0.0.1:8080 while the test
   asserts exactly one port item. It is the test reading the box, not the change.
+
+## Status after the first real load (2026-12-06)
+
+The first half of that last bullet is superseded by this section. It is left intact
+because this file is a dated record of what was verified when it was written, and
+its `buzz`-on-8080 note stays true and stays unrelated to anything in this plan.
+
+What happened: `unsloth/Qwen4-35B-A3B-GGUF` at `UD-Q4_K_XL` was downloaded — 24.7 GB
+of shard 1, with shard 2's 11.5 GB table blob reused from cache and not re-fetched,
+which is D9 holding — loaded in 9.3 s, answered text and image prompts correctly on
+port 8903, and measured **2,811 tok/s prefill** (84.3% of upstream), **57.34 decode
+AR** (98.5%), **76.76 decode with the built-in MTP head** (93.5%) and **draft
+acceptance 56/100**, each figure taken with the machine state on the same line. The
+handle is `/tmp/gufo-qwen4-first-load-report.md` — scratch, not repo, so say so
+wherever these numbers are quoted and re-run them if they ever become load-bearing.
+
+**Confirmed, not just exercised:** the recipe flags in R4; `--speculative mtp` with no
+`--gpu-memory-utilization` anywhere; D8's no-sidecar design, where the wrapper appends
+no `--mtp-model` and the head takes effect anyway; and D9's content-addressed cache,
+which is why a 36 GB checkpoint cost 24.7 GB of network.
+
+**Corrected, and each correction is someone else's ticket or a standing question:**
+
+- The resident estimate. The ~23 GiB the sizing arithmetic rests on (the load
+  report reconciles it as ≈23.1) measured **30.5 GiB of GTT — 7.4 GiB more**. The
+  extra is mmproj, `state_reserved_mib` and graph/allocator headroom, and only the
+  first of those was ever priced.
+- **D11's aperture.** Gufo printed `gpu_device_total_mib=64034`, i.e. **62.53 GiB of
+  TTM page pool**, and budgets against that rather than the 115–120 GiB GTT window,
+  so summing installed variants against 120 is over-generous by about 2× and the
+  first refusal will land near 62.5. Re-deriving the budget table and the
+  `does not fit` verdict is a behaviour change, not a doc fix:
+  `.tickets/strix-aperture-ceiling-is-ttm-not-gttsize.md` holds it.
+- The `--sessions 2 --context 32768` pair, as a *recommendation*. It served
+  correctly, but that is inheritance from upstream's recipe rather than evidence it
+  is optimal here; whether something else fits the same aperture better is still open.
+
+The 84.3% prefill is the one gap, and it is not this branch: it is flat from
+`pp1024` to `pp8192` and tracks the clock (1.9–2.4 GHz observed against ~2,900 MHz
+advertised, pinned near 70 W), so it belongs to
+`.tickets/qwen4-prefill-power-envelope.md`.
