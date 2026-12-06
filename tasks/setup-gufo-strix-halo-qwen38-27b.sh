@@ -60,7 +60,7 @@ export GUFO_HEALTH_TIMEOUT="${GUFO_HEALTH_TIMEOUT:-${GUFO_27B_HEALTH_TIMEOUT:-}}
 export GUFO_MIN_FREE_GB="${GUFO_MIN_FREE_GB:-${STRIX_27B_MIN_FREE_GB:-}}"
 # GUFO_27B_MODEL_GB is derived inside the task, never set by hand.
 if [[ -n "${GUFO_27B_MODEL_GB:-}" ]]; then
-  warn "GUFO_27B_MODEL_GB is not a lever any more; use GUFO_MIN_FREE_GB (default ${GUFO_VARIANT_MIN_FREE_DEFAULT:-45}) or GUFO_IMAGE_GB"
+  warn "GUFO_27B_MODEL_GB is not a lever any more; use GUFO_MIN_FREE_GB (default $(gufo_variant_get "$GUFO_VARIANT_NAME" min_free_gb) GB for this variant) or GUFO_IMAGE_GB"
 fi
 # The sibling question is answered from the variant table now, so this name is
 # accepted and forwarded, and it adds a directory to look at rather than being
@@ -145,7 +145,7 @@ WHAT THIS VARIANT IS
   Sidecar     $(gufo_variant_get "$GUFO_VARIANT_NAME" draft_repo) :: $(gufo_variant_get "$GUFO_VARIANT_NAME" draft_pattern)
   Speculation $(gufo_variant_get "$GUFO_VARIANT_NAME" spec_args) (the wrapper adds the path flag; clear GUFO_SPEC_ARGS to switch it off)
   Context     $(gufo_variant_get "$GUFO_VARIANT_NAME" context) tokens, $(gufo_variant_get "$GUFO_VARIANT_NAME" sessions) session(s)
-  Weights     ~$(gufo_variant_get "$GUFO_VARIANT_NAME" weights_gb) GB, cold install ~$(gufo_variant_get "$GUFO_VARIANT_NAME" min_free_gb) GB free
+  Weights     ~$(gufo_variant_get "$GUFO_VARIANT_NAME" weights_gb) GB, cold install ~${GUFO_MIN_FREE_GB:-$(gufo_variant_get "$GUFO_VARIANT_NAME" min_free_gb)} GB free
 
   $(gufo_variant_get "$GUFO_VARIANT_NAME" notes)
 

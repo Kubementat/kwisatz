@@ -366,13 +366,18 @@ EOF
 # One "variant" block, printed in the help's table without repeating the row's
 # prose twice.
 _variant_help_block() {
-  local v="$1"
+  local v="$1" min_free
+  # The free-disk number is the value this run will actually charge, not the
+  # table's: GUFO_MIN_FREE_GB (and, through the shims, STRIX_*_MIN_FREE_GB)
+  # changes what the gate asks for, so quoting the row instead would print a
+  # different number from the one the same run prints a minute later.
+  min_free="${GUFO_MIN_FREE_GB:-$(gufo_variant_get "$v" min_free_gb)}"
   printf '  %-16s %s\n' "$v" "$(gufo_variant_get "$v" title)"
   printf '  %-16s dir %s   port %s   container %s\n' "" \
     "$(gufo_variant_get "$v" dir)" "$(gufo_variant_get "$v" port)" "$(gufo_variant_get "$v" container)"
   printf '  %-16s repo %s   quant %s   weights ~%s GB   cold install ~%s GB free\n' "" \
     "$(gufo_variant_get "$v" repo)" "$(gufo_variant_get "$v" quant_default)" \
-    "$(gufo_variant_get "$v" weights_gb)" "$(gufo_variant_get "$v" min_free_gb)"
+    "$(gufo_variant_get "$v" weights_gb)" "$min_free"
 }
 
 while [[ $# -gt 0 ]]; do
