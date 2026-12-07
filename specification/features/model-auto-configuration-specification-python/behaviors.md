@@ -250,6 +250,12 @@ providers:
   providers by name), `baseUrl` (valid `http`/`https` URL with non-empty host), `apiKey`
   (optional; if absent, agent provider blocks are created without `apiKey` and existing
   `apiKey` values are never cleared — see Behavior 4), `models` (non-empty list).
+  A provider whose `models` is absent or empty is a **stub**, not a model-less provider, and is
+  accepted when *reading* a catalog that is still being populated (`validate_catalog`'s
+  `allow_empty_models`; `tasks/merge-model-entry.py` uses it for the file it merges **into**,
+  because the first local entry has nowhere to go otherwise — a `local` provider seeded with
+  `models: []` must not block the install that fills it). What gets **written** is always
+  validated strictly, so a stub can only ever be transient.
 - `models[]`: `name` (non-empty; charset `[A-Za-z0-9._/-]` — it becomes a llama-swap key and a
   JSON model id), `type` (`local` | `remote`).
 - `type: local` requires non-empty `download` (list of strings) and non-empty `serve.cmd`.

@@ -126,7 +126,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
         data = load_catalog(args.catalog)
-        validate_catalog(data, args.catalog)
+        # Read-side leniency: a catalog whose `local` provider is still an empty
+        # stub is exactly the state a first install arrives in, and refusing to
+        # read it means that entry can never be merged (the merge is what fills
+        # the stub). The strict check happens below on the merged document, so
+        # nothing malformed can be written by relaxing this one.
+        validate_catalog(data, args.catalog, allow_empty_models=True)
 
         data, status = merge(data, model, args.provider)
         if status == "unchanged" and not args.force:

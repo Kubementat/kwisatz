@@ -309,12 +309,22 @@ def _validate_agent_block(
     return meta, violations
 
 
-def validate_catalog(data: dict, path: Path) -> Catalog:
+def validate_catalog(
+    data: dict, path: Path, allow_empty_models: bool = False
+) -> Catalog:
     """Validate the parsed catalog; returns the normalized Catalog.
 
     Collects **all** violations; when any exist raises
     :class:`~sync_models.PreflightError` with each violation as its own
     message line.
+
+    ``allow_empty_models`` is for reading a catalog that is **not yet
+    populated**, where a provider block may be a stub with `models` absent or
+    empty: that is what `tasks/merge-model-entry.py` checks the *existing* file
+    against, and a fresh box with an empty `local` provider is exactly the
+    state the first install has to get through (the merge then fills it). It is
+    never a licence to write such a catalog — the merged document is validated
+    with the default `False`.
     """
     violations: list[str] = []
 
@@ -375,7 +385,13 @@ def validate_catalog(data: dict, path: Path) -> Catalog:
                 violations.append(f"{where}: apiKey must be a YAML scalar")
 
         models_raw = prov.get("models")
-        if not isinstance(models_raw, list) or not models_raw:
+        if models_raw is None or models_raw == []:
+            # A provider that is a stub (no `models`, or an empty list) is only
+            # tolerated in allow_empty_models mode — see the docstring.
+            if not allow_empty_models:
+                violations.append(f"{where}: models must be a non-empty list")
+            models_raw = []
+        elif not isinstance(models_raw, list):
             violations.append(f"{where}: models must be a non-empty list")
             models_raw = []
 
