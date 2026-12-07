@@ -100,6 +100,7 @@ Lint every created or modified file: `.sh` -> `shellcheck`, `.yml` -> `yamllint`
 ### Testing
 
 - automation tests run via the VM-based approach in ./tests/README.md
+- never commit backwards-compatibility tests (e.g. diffing rendered output between two git versions): the suite asserts current behaviour only
 
 ### Common logic
 

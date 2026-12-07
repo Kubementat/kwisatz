@@ -46,43 +46,6 @@ unreachable module; the exit codes and documents are proved by the subprocess te
 count substitutes for those. The measured numbers and the verdict are in
 [`docs/research/2026-10-23-kwisatz-cli-coverage.md`](../docs/research/2026-10-23-kwisatz-cli-coverage.md).
 
-## Integration helpers
-
-### `tests/integration/gufo-legacy-compat.sh`
-
-The **compatibility oracle** for the Gufo unification. A refactor that claims
-"the legacy stacks render exactly what they rendered before" has to answer that
-without `/srv`, without the network, and without trusting its own new code to
-agree with itself. This renders one stack into a scratch layout and collects the
-three artifacts the claim is made of:
-
-1. `bash <dir>/gufo-prepare.sh --list-files` — the weight file list
-2. the complete `docker run … serve llm …` argv, read out of the `docker` stub
-   the wrapper is forced to exec (`GUFO_DRY_RUN` is a feature of the *newer*
-   wrapper only, so using it would not be like-for-like)
-3. the merged `models.yml` entry, with the scratch root normalised out
-
-Everything else is pinned off, by the harness and not by the task: the cache is a
-stub tree (`gufo-cache-stub.sh`), Hugging Face is a local `http.server` on
-127.0.0.1, `/srv/llama-swap` is told to live elsewhere, the smoke call answers
-200 and records its path, and `STRIX_ALLOW_UNTUNED=1` skips only the
-box-dependent hardware probe — nothing about a stack's own gate is relaxed, and
-the stub records which env it saw so that stays checkable. Both trees are
-arguments; the legacy side is a worktree of a tag, created once.
-
-```console
-git worktree add /tmp/gufo-legacy v2.0.0
-bash tests/integration/gufo-legacy-compat.sh --tree /tmp/gufo-legacy \
-  --script tasks/setup-gufo-strix-halo-qwen38-27b.sh --scratch /tmp/gufo-27b-old --cache
-bash tests/integration/gufo-legacy-compat.sh --tree . \
-  --script tasks/setup-gufo-strix-halo-qwen38-27b.sh --scratch /tmp/gufo-27b-new --cache
-diff -u /tmp/gufo-27b-old/artifacts.txt /tmp/gufo-27b-new/artifacts.txt
-```
-
-The output states what it did **not** run — no downloads, no llama-swap sync, no
-health probe, no smoke — because that list is part of what the comparison
-licenses.
-
 ## Pre-commit lint gate
 
 Install it once per clone (it is versioned in the repo, not in `.git/hooks`):

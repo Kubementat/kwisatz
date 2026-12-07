@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -688,54 +687,3 @@ class TestSessionsAndContextAreStackSettings:
         assert "never measured" in out.stdout, (
             "the check invented a state figure for a row that has none:\n" + out.stdout
         )
-
-
-class TestTheServeCommandLineDidNotMove:
-    """The compat claim, as a test rather than a transcript.
-
-    `tests/integration/gufo-legacy-compat.sh` renders one stack on two trees and
-    diffs the artifacts. It is the right instrument, and it is also the one that
-    once reported a clean diff on two trees that had both stopped short of
-    exec'ing docker — two empty sections diff clean, and the emptiness is an
-    absence of the thing being compared, not proof it matches. So the section
-    here is asserted non-empty before anything is compared, on this tree, and
-    the claim is made against the tree this branch started from.
-    """
-
-    #: The unified task, per variant, against the same script one commit back.
-    BEFORE = "/tmp/gufo-before-mine"
-
-    def _artifacts(self, tree: str, scratch: Path, variant: str) -> str:
-        if scratch.exists():
-            shutil.rmtree(scratch)
-        out = subprocess.run(
-            ["bash", str(REPO_ROOT / "tests" / "integration" / "gufo-legacy-compat.sh"),
-             "--tree", tree,
-             "--script", "tasks/setup-gufo-strix-halo-qwen.sh",
-             "--variant", variant,
-             "--scratch", str(scratch), "--cache"],
-            capture_output=True, text=True, check=False, cwd=str(REPO_ROOT), timeout=900,
-        )
-        assert out.returncode == 0, out.stdout + out.stderr
-        text = (scratch / "artifacts.txt").read_text(encoding="utf-8")
-        assert "EMPTY" not in text, (
-            f"the serve argv section is empty for {variant}; this oracle passed this "
-            f"case before by comparing two absences:\n{text}"
-        )
-        return text
-
-    def test_default_install_renders_the_same_argv_as_before(self, tmp_path):
-        if not Path(self.BEFORE).is_dir():
-            pytest.skip(f"no reference tree at {self.BEFORE} — create it with "
-                        "`git worktree add /tmp/gufo-before-mine <pre-change commit>`")
-        for variant in VARIANTS:
-            before = self._artifacts(self.BEFORE, tmp_path / f"before-{variant}", variant)
-            after = self._artifacts(str(REPO_ROOT), tmp_path / f"after-{variant}", variant)
-            argv = before.split("### docker run")[1].split("### ")[0]
-            assert "--sessions" in argv and "--context" in argv, (
-                f"{variant}: the reference argv has neither sessions nor context, so this "
-                f"is the empty-section bug and not a comparison\n{argv}"
-            )
-            assert after.split("### docker run")[1].split("### ")[0] == argv, (
-                f"{variant}: the default serve argv moved between trees"
-            )
