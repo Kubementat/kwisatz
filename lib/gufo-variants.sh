@@ -231,7 +231,11 @@ the coexistence problem, not the coexistence bystander."
   [qwen4-35b-a3b.draft_repo]=""
   [qwen4-35b-a3b.draft_pattern]=""
   [qwen4-35b-a3b.spec_args]="--speculative mtp"
-  [qwen4-35b-a3b.context]="32768"
+  # 256K is the default (user request, 2026-12-07): the unification ticket kept
+  # 32768 until the measurements below made 256K a capacity question with a
+  # numeric answer — 2 sessions x 262144 tokens fits the measured 62.53 GiB
+  # aperture with ~15 GiB spare.
+  [qwen4-35b-a3b.context]="262144"
   [qwen4-35b-a3b.sessions]="2"
   # The two numbers that make 256K a capacity question with a numeric answer.
   # Both are measurements of this checkpoint on this silicon, not derived: 23.4

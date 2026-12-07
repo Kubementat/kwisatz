@@ -83,7 +83,7 @@ VARIANTS = {
         # this variant's MTP head is a tensor in its own weights: the recipe is
         # the switch with NO path flag, and no sidecar file on disk
         "spec_path_flag": None,
-        "context": "32768",
+        "context": "262144",
         "sessions": "2",
         # container == model_name here, which is why this row's alias list may
         # not carry the container-style name the flash row carries.
@@ -537,7 +537,7 @@ class TestSessionsAndContextAreStackSettings:
         compat claim: the default install's argv must not move."""
         stack = self._stack(scratch, "qwen4-35b-a3b", "row-default")
         line = self._argv(scratch, stack)
-        assert "--context 32768" in line, "the row's context did not reach the serve line"
+        assert "--context 262144" in line, "the row's context did not reach the serve line"
         assert "--sessions 2" in line, "the row's sessions did not reach the serve line"
         env = _env_file(stack)
         assert env["GUFO_SESSIONS"] == "2", env
