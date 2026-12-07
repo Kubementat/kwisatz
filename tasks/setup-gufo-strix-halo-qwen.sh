@@ -783,6 +783,24 @@ gufo_validate_variant() {
     die "GUFO_SESSIONS must be a positive whole number (got '${GUFO_SESSIONS}')"
   fi
 
+  # An alias equal to the model's own id is fatal: llama-swap fails that entry
+  # with "model <id> alias must not equal its own model ID", and a rejected entry
+  # is a config that does not load — the service comes up with every other model
+  # missing too. It is answered here, before the download, because the log that
+  # says it lives in a service that cannot start. Checked case-insensitively,
+  # which is stricter than llama-swap's own comparison and deliberate: a client
+  # that normalises model ids sends exactly the name this check is about.
+  local alias own_id="${GUFO_MODEL_NAME,,}"
+  for alias in ${GUFO_ALIASES//,/ }; do
+    if [[ "${alias,,}" == "$own_id" ]]; then
+      die "${GUFO_TITLE}: alias '${alias}' is the model id '${GUFO_MODEL_NAME}'.
+llama-swap rejects that entry and its config then refuses to load, so nothing
+would answer on :${LLAMA_SWAP_PORT}. Drop the alias — the id already resolves —
+or name it something no other entry uses (lib/gufo-variants.sh, or
+GUFO_ALIASES_OVERRIDE if you set it yourself)."
+    fi
+  done
+
   # The quant gate. A variant that declares what the engine's probe accepts gets
   # a stop here, in words, before tens of GB land: the failure this prevents
   # costs the whole download and then prints an error that never mentions the

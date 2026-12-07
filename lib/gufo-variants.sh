@@ -256,7 +256,13 @@ the coexistence problem, not the coexistence bystander."
   [qwen4-35b-a3b.min_free_gb]="41"
   [qwen4-35b-a3b.input]="text, image"
   [qwen4-35b-a3b.reasoning]="true"
-  [qwen4-35b-a3b.aliases]="Qwen4-35B-A3B-GGUF qwen4-35b-a3b-gufo"
+  # NOT "…qwen4-35b-a3b-gufo": this row's container name is also its model id,
+  # and llama-swap rejects an alias that equals the id it is declared under
+  # ("model X alias must not equal its own model ID") — which is the whole
+  # config refusing to load, not one entry missing. The flash row gets away
+  # with a second alias only because its id has "next" in it and its container
+  # does not; copying that pattern here made the entry unstartable.
+  [qwen4-35b-a3b.aliases]="Qwen4-35B-A3B-GGUF"
   [qwen4-35b-a3b.revision_hint]="85a51187d937d87d799be9a10fa30732ee31432c"
   [qwen4-35b-a3b.install_order]="2"
   [qwen4-35b-a3b.notes]="Two rows' worth of surprises, both from reading the

@@ -34,7 +34,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
+import yaml
 from conftest import REPO_ROOT
 
 TASK = REPO_ROOT / "tasks" / "setup-gufo-strix-halo-qwen.sh"
@@ -55,6 +55,7 @@ VARIANTS = {
         "spec_path_flag": "--dflash-model",
         "context": "262144",
         "sessions": "1",
+        "aliases": ["Qwen3.8-27B-GGUF"],
     },
     "qwen38-flash": {
         "port": "8901",
@@ -68,6 +69,7 @@ VARIANTS = {
         "spec_path_flag": "--mtp-model",
         "context": "262144",
         "sessions": "1",
+        "aliases": ["Qwen3.8-Flash-Next-GGUF", "qwen3.8-flash-gufo"],
     },
     "qwen4-35b-a3b": {
         "port": "8903",
@@ -83,12 +85,29 @@ VARIANTS = {
         "spec_path_flag": None,
         "context": "32768",
         "sessions": "2",
+        # container == model_name here, which is why this row's alias list may
+        # not carry the container-style name the flash row carries.
+        "aliases": ["Qwen4-35B-A3B-GGUF"],
     },
 }
 
 #: A checkpoint that renders as another variant's is the leak, so no row may
 #: mention any other row's repository.
 ALL_REPOS = {spec["repo"] for spec in VARIANTS.values()}
+
+
+def _catalog_entry(rendered_dir: Path) -> dict:
+    """The one model entry of the rendered catalog preview.
+
+    Read as YAML rather than as text: the alias list arrives as a flow sequence
+    and its quoting is part of what is being tested.
+    """
+    entry = _read(rendered_dir / ".models-entry.preview")
+    return yaml.safe_load(entry)["providers"][0]["models"][0]
+
+
+def _aliases_of(entry: dict) -> list[str]:
+    return list((entry.get("llamaSwap") or {}).get("aliases") or [])
 
 
 def _touch(path: Path) -> None:
@@ -241,6 +260,36 @@ class TestVariantIsolation:
             assert f"contextWindow: {want['context']}" in preview, f"{variant} context"
             for other in ALL_REPOS - {want["repo"]}:
                 assert other not in preview, f"{variant} leaks {other}"
+
+    def test_no_entry_aliases_its_own_model_id(self, rendered):
+        """llama-swap rejects an alias that equals the id it is declared under.
+
+        That rejection is not local to the entry: llama-swap logs it, its config
+        does not load, and the box stops answering for every model it hosts. So
+        the rule is asserted on the artifact — qwen4-35b-a3b's alias, copied
+        from the flash row whose container name differs from its id, was caught
+        in a service log instead of here (2026-12).
+        """
+        for variant, want in VARIANTS.items():
+            entry = _catalog_entry(rendered[variant])
+            aliases = _aliases_of(entry)
+            assert aliases == want["aliases"], variant
+            own = want["model_name"].lower()
+            assert own not in {a.lower() for a in aliases}, (
+                f"{variant}: aliases {aliases} contain its own model id "
+                f"'{want['model_name']}' — llama-swap will not load the entry"
+            )
+
+    def test_aliases_are_unique_across_the_stacks_this_table_installs(self, rendered):
+        """Aliases are global in llama-swap, so two rows may not claim one name."""
+        claimed: dict[str, str] = {}
+        for variant in VARIANTS:
+            for alias in _aliases_of(_catalog_entry(rendered[variant])):
+                key = alias.lower()
+                assert key not in claimed, (
+                    f"alias '{alias}' is claimed by {claimed[key]} and {variant}"
+                )
+                claimed[key] = variant
 
     def test_file_list_resolves_its_own_cache(self, scratch, rendered):
         for variant, want in VARIANTS.items():
