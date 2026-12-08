@@ -41,6 +41,13 @@
       "dependencyDashboardApproval": false
     },
     {
+      "description": "cua-driver follows the hermes pin (the driver release the pinned Hermes commit expects): bump it together with hermes, never alone",
+      "matchDepNames": [
+        "cua-driver"
+      ],
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "Matrix stack (setup-matrix): released and tested together",
       "groupName": "matrix",
       "matchDepNames": [

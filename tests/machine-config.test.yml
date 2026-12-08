@@ -216,6 +216,10 @@ scripts:
       HERMES_ALLOWED_ENDPOINTS: "host:22"
       HERMES_SERVE: "true"
       HERMES_SERVE_ALLOW_FROM: "192.168.122.0/24"
+      # Computer Use adds the Bot Desktop + pinned cua-driver and verifies a
+      # screen start. Needs a bigger nested VM, e.g. --ram 14 on the test VM
+      # and HERMES_VM_RAM: "8" here:
+      # HERMES_COMPUTER_USE: "true"
     args: []
 
   # Kept out of the default fast suite (heavy CUDA image pull). VMs are
