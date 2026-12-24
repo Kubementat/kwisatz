@@ -32,6 +32,16 @@
 #     both consumers.
 # =============================================================================
 
+# The llama-swap procedures both stacks run identically — smoke test, the
+# config-writable probe, the healthCheckTimeout raise, and the
+# sync-with-restart discipline — live in lib/llama-swap-helper.sh (see its
+# header for the shape and the auth contract). Sourced here so every
+# TensorFold task gets them with its own helpers, exactly like
+# lib/helpers.sh.
+# shellcheck source=llama-swap-helper.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)/llama-swap-helper.sh" \
+  || { err_msg "cannot source lib/llama-swap-helper.sh"; return 1; }
+
 # ---------------------------------------------------------------------------
 # _tensorfold_task_dir
 #   Directory holding the task scripts that the shared blocks call out to
@@ -540,273 +550,115 @@ fi
 
 # ---------------------------------------------------------------------------
 # tensorfold_require_llama_swap_config_writable <config_file>
-#   Read-only, non-mutating pre-flight probe: will the sync that runs AFTER the
-#   download be able to write llama-swap's config.yaml? A cold install hits the
-#   default root:root 644 config.yaml that tasks/setup-llama-swap.sh creates, and
-#   tensorfold_llama_swap_raise_health_timeout only notices that once
-#   scripts/prepare.sh has already pulled ~122 GiB (flash) / ~19 GB (27B).
-#   conventions.md → fail fast with actionable messages, so ask BEFORE downloading.
-#
-#   Contract — deliberately the same one sync_models/llama_swap.py's pre-flight
-#   applies (os.access(path, W_OK) or os.access(path.parent, W_OK)) and that the
-#   raise reuses, so the probe's verdict and the later action's verdict cannot
-#   disagree. Directory write access alone counts because both writers REPLACE
-#   the file (sync_models/atomicio.py: mkstemp in the parent dir + os.replace;
-#   the raise: install), never writing into the existing inode.
-#
-#     - file missing         -> PASS silently. llama-swap may not be configured
-#       yet; the raise handles that case with an info, and a first install must
-#       not be blocked over a file that does not exist yet.
-#     - parent dir missing   -> WARN, do not fail. There is nothing to write
-#       into, and tensorfold_require_llama_swap (same pre-flight) already errors
-#       when llama-swap is not installed at all.
-#     - file present and either the file or its directory is W_OK -> PASS.
-#     - file present and neither is W_OK -> FAIL with the raise's wording plus
-#       the fact that nothing has been downloaded yet.
-#
-#   Writes nothing, creates nothing, needs no sudo: no test file, no chmod.
+#   The implementation lives in kw_llama_swap_config_writable
+#   (lib/llama-swap-helper.sh), same contract as before the factor-out; this
+#   wrapper keeps tensorfold's fail-fast wording plus the context the stack
+#   runs in: the probe fires BEFORE scripts/prepare.sh, so the alternative is
+#   discovering the same wall after ~122 GiB (flash) / ~19 GB (27B) of
+#   checkpoint download.
 # ---------------------------------------------------------------------------
 if ! declare -F tensorfold_require_llama_swap_config_writable > /dev/null 2>&1; then
   tensorfold_require_llama_swap_config_writable() {
-    local config_file="${1:?tensorfold_require_llama_swap_config_writable: no config file}"
-    local dir
-    dir="$(dirname "$config_file")"
-    if [[ ! -e "$config_file" ]]; then
-      if [[ ! -d "$dir" ]]; then
-        warn "No ${dir} yet — llama-swap is not configured, so there is no config to make writable."
-      fi
-      return 0
+    if ! kw_llama_swap_config_writable "$1"; then
+      error "llama-swap config not writable: ${1} — see the reason above. This check runs before scripts/prepare.sh, so the weights are still upstream; tensorfold_llama_swap_raise_health_timeout would have hit the same wall only after the checkpoint download."
     fi
-    if [[ -w "$config_file" || -w "$dir" ]]; then
-      return 0
-    fi
-    error "llama-swap config not writable: ${config_file} — one re-run of tasks/setup-llama-swap.sh converges its ownership (that file belongs to the user running the sync), or fix it by hand and re-run (the same gate tasks/sync-models.py applies, e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing has been downloaded yet — this check runs before scripts/prepare.sh, and tensorfold_llama_swap_raise_health_timeout would have hit it only after the checkpoint download."
   }
 fi
 
 # ---------------------------------------------------------------------------
 # tensorfold_llama_swap_raise_health_timeout <config_file> <seconds>
-#   llama-swap's healthCheckTimeout is GLOBAL (top-level config key) — a
-#   per-model value is accepted but ignored (llama-swap internal/config
-#   overwrites every per-model value with the global one). Raise it to cover
-#   this model's first load. No-op when the config file does not exist
-#   (llama-swap not configured yet).
-#
-#   Implementation notes (review flash F2 / 27B F3):
-#   - targeted textual edit of the one key: the file is the llama-swap example
-#     config with ~250 lines of comments that document every other option, and
-#     a YAML round-trip would throw them away. The write goes to a mktemp and
-#     is installed, so the file is never truncated in place.
-#   - ownership: setup-llama-swap.sh creates config.yaml root:root 644 via
-#     sudo tee, so an in-place write is not possible for a non-root user. The
-#     plain install is tried first, then sudo install; the latter keeps the
-#     file owned by the invoking user so the sync that follows (which rewrites
-#     it as the invoking user) keeps working. If neither works, fail with the
-#     same actionable wording tasks/sync-models.py's pre-flight uses — not a
-#     PermissionError traceback after the big download.
-#   - the stated default here is llama-swap's own (120 s); kwisatz's own
-#     template renders 500 (templates/llama-swap/config.yaml).
-#
-#   GLOBAL SET: TENSORFOLD_HEALTH_TIMEOUT_BUMPED=1 when the file was changed,
-#   so tensorfold_sync_llama_swap can still force the restart that loads it.
+#   Implementation: kw_llama_swap_raise_health_timeout
+#   (lib/llama-swap-helper.sh). The wrapper keeps tensorfold's fail-fast
+#   semantics and mirrors KW_HEALTH_TIMEOUT_BUMPED into
+#   TENSORFOLD_HEALTH_TIMEOUT_BUMPED for the sync below.
 # ---------------------------------------------------------------------------
 if ! declare -F tensorfold_llama_swap_raise_health_timeout > /dev/null 2>&1; then
   tensorfold_llama_swap_raise_health_timeout() {
-    local config_file="$1" need="${2:?tensorfold_llama_swap_raise_health_timeout: no seconds}"
     TENSORFOLD_HEALTH_TIMEOUT_BUMPED=0
-    step "Ensuring llama-swap healthCheckTimeout >= ${need}s"
-    if [[ ! -f "$config_file" ]]; then
-      info "No ${config_file} yet — nothing to raise (run tasks/setup-llama-swap.sh first)."
-      return 0
+    if ! kw_llama_swap_raise_health_timeout "$@"; then
+      error "could not raise llama-swap's healthCheckTimeout — see the reason above; nothing else in ${1} was touched.
+  Fix:  sudo chown $(id -un):$(id -gn) ${1} (the same gate tasks/sync-models.py applies), then re-run."
     fi
-
-    local cur
-    # Column 0 is what makes it the GLOBAL key — an indented occurrence lives
-    # inside another mapping and is not the same setting.
-    cur="$(sed -n 's/^healthCheckTimeout:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$config_file" | tail -1)"
-    # Missing key => llama-swap's own default (120 s), not 600.
-    cur="${cur:-120}"
-    if (( cur >= need )); then
-      info "healthCheckTimeout already ${cur} >= ${need} (global key)."
-      return 0
-    fi
-
-    # Same writability contract as sync_models/llama_swap.py's pre-flight. The
-    # pre-flight probe (tensorfold_require_llama_swap_config_writable) already
-    # covered the common case before the download — kept here as a defence, the
-    # file could have been replaced in between.
-    if [[ ! -w "$config_file" && ! -w "$(dirname "$config_file")" ]]; then
-      error "llama-swap config not writable: ${config_file} — one re-run of tasks/setup-llama-swap.sh converges its ownership, or fix it by hand and re-run (the same gate tasks/sync-models.py applies, e.g.: sudo chown $(id -un):$(id -gn) ${config_file}). Nothing else in ${config_file} was touched."
-    fi
-
-    local tmp
-    tmp="$(mktempfile config.yaml)"
-    sed -E "s/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/" "$config_file" > "$tmp" \
-      || error "could not read ${config_file} — apply the change by hand: sudo sed -i 's/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/' ${config_file}"
-    if ! grep -q "^healthCheckTimeout:" "$tmp"; then
-      # Hand-written config without the key: add it at the top level.
-      printf '\nhealthCheckTimeout: %s\n' "$need" >> "$tmp"
-    fi
-    # Mode 600, not 644 — same reasoning as the strix twin: this rewrite is a
-    # task touching config.yaml outside the installer, and the file can carry
-    # apiKeys. Ownership follows the installer's rule (invoking user).
-    install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" 2>/dev/null \
-      || sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" \
-      || error "cannot update ${config_file} — apply the change by hand and re-run: sudo sed -i 's/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/' ${config_file}"
-
-    TENSORFOLD_HEALTH_TIMEOUT_BUMPED=1
-    info "healthCheckTimeout raised ${cur} -> ${need} (global key; comments in ${config_file} preserved)."
+    TENSORFOLD_HEALTH_TIMEOUT_BUMPED="${KW_HEALTH_TIMEOUT_BUMPED:-0}"
     return 0
   }
 fi
 
 # ---------------------------------------------------------------------------
 # tensorfold_sync_llama_swap <config_file> <llama_swap_port> <container>
-#   Merge models.yml into llama-swap's config.yaml (tasks/sync-models.py
-#   restarts the service only when its config changed and polls /health).
-#
-#   The restart-on-change rule is what makes the healthCheckTimeout raise
-#   depend on it: sync-models.py compares the merged data against what is
-#   already on disk, so when the raise edited config.yaml but there is nothing
-#   new to merge it prints "config unchanged — no write, no restart" and the
-#   raised value is never loaded (review flash F2). A hash before/after the
-#   sync tells the two cases apart deterministically — no parsing of the
-#   python output.
+#   Implementation: kw_llama_swap_sync (lib/llama-swap-helper.sh), including
+#   the hash-before/restart-only-on-change discipline. This wrapper hands it
+#   the tensorfold-side sync script and keeps the fail-fast semantics.
 # ---------------------------------------------------------------------------
 if ! declare -F tensorfold_sync_llama_swap > /dev/null 2>&1; then
   tensorfold_sync_llama_swap() {
-    local config_file="$1" port="$2" container="${3:-}"
-    step "Syncing llama-swap (tasks/sync-models.py)"
-    local before="" after
-    if [[ -f "$config_file" ]]; then
-      before="$(sha256sum "$config_file" 2>/dev/null | cut -d' ' -f1)"
+    if ! kw_llama_swap_sync "$1" "$2" "$3" "$(_tensorfold_task_dir)/sync-models.py"; then
+      error "the llama-swap sync failed — see the reason above; check ${1} and re-run this task (the sync restarts llama-swap only when its config changed)."
     fi
-    python3 "$(_tensorfold_task_dir)/sync-models.py"
-
-    if [[ "${TENSORFOLD_HEALTH_TIMEOUT_BUMPED:-0}" -eq 1 && -n "$before" && -f "$config_file" ]]; then
-      after="$(sha256sum "$config_file" 2>/dev/null | cut -d' ' -f1)"
-      if [[ "$before" == "$after" ]]; then
-        info "The raise changed config.yaml but sync-models.py found nothing to write — restarting llama-swap so the new healthCheckTimeout is loaded."
-        warn "llama-swap restarts now. If ${container:-the model container} was running, remove it before the next load: docker rm -f ${container:-<container>}"
-        sudo systemctl restart llama-swap \
-          || error "could not restart llama-swap — run: sudo systemctl restart llama-swap (and re-run this script)."
-        local deadline=$(( $(date +%s) + 60 ))
-        until curl -sf --max-time 5 "http://localhost:${port}/health" >/dev/null 2>&1; do
-          (( $(date +%s) < deadline )) || error "llama-swap did not answer /health within 60 s after the restart — check: systemctl status llama-swap; journalctl -u llama-swap -n 50"
-          sleep 2
-        done
-        success "llama-swap restarted and healthy (healthCheckTimeout reloaded)."
-      fi
-    fi
-    success "llama-swap in sync."
+    # Mirrored global kept for the stack's documented record; nothing reads
+    # it since the sync moved to kw_llama_swap_sync (which reads
+    # KW_HEALTH_TIMEOUT_BUMPED itself).
+    # shellcheck disable=SC2034  # write-only mirror, see above
+    TENSORFOLD_HEALTH_TIMEOUT_BUMPED=0
+    return 0
   }
 fi
 
 # ---------------------------------------------------------------------------
 # tensorfold_smoke_test <model_name> <llama_swap_port> <timeout_s> \
-#                       <container_name> <load_hint>
+#                       <container_name> <load_hint> [<request_body>]
 #   End-to-end health gate: the model must answer a chat completion through
 #   llama-swap (which swaps the model in itself). <load_hint> is the one-line
 #   "what happens on first load" text the task prints for this model.
+#   <request_body> optionally replaces the standard smoke request, for engines
+#   that cannot take it (see kw_llama_swap_smoke_body).
 #
-#   Shape (review flash F8): the load is *triggered* in the background and then
-#   polled, instead of one 900 s blocking request. A single long request ties
-#   the smoke result to llama-swap's internal request handling during the swap
-#   (a proxy timeout or a mid-load connection reset fails the test while the
-#   load itself would have succeeded).
+#   The procedure — auth gate, background trigger, bounded readiness poll,
+#   bounded assert — is shared with the strix helpers and lives in
+#   kw_llama_swap_smoke (lib/llama-swap-helper.sh). What stays here is the
+#   tensorfold wording: the step line, the hint, and the failure message that
+#   names the container.
 # ---------------------------------------------------------------------------
-
-# _tensorfold_chat_completion <url> <json_body> <max_time_s>
-#   One chat completion; prints the raw response body (empty when the request
-#   did not get through). Never fails the caller — curl errors are expected
-#   while a model is swapping in.
-if ! declare -F _tensorfold_chat_completion > /dev/null 2>&1; then
-  _tensorfold_chat_completion() {
-    curl -s --max-time "$3" "$1" -H 'Content-Type: application/json' -d "$2" 2>/dev/null || true
-  }
-fi
-
-# _tensorfold_answers <response-body>
-#   True when the response carries a non-empty assistant message.
-if ! declare -F _tensorfold_answers > /dev/null 2>&1; then
-  _tensorfold_answers() {
-    printf '%s' "$1" | python3 -c 'import json, sys
-try:
-    r = json.load(sys.stdin)
-    c = r["choices"][0]["message"].get("content") or ""
-except Exception:
-    sys.exit(1)
-sys.exit(0 if c.strip() else 1)' 2>/dev/null
-  }
-fi
 
 if ! declare -F tensorfold_smoke_test > /dev/null 2>&1; then
   tensorfold_smoke_test() {
-    local model="$1" port="$2" timeout="$3" container="$4" hint="${5:-}"
+    local model="$1" port="$2" timeout="$3" container="$4" hint="${5:-}" smoke_body="${6:-}"
     step "Smoke test through llama-swap (http://localhost:${port})"
     if [[ -n "$hint" ]]; then
       info "${hint}"
     fi
 
-    # enable_thinking: false (a documented per-request parameter of these
-    # engines) — with the default thinking mode the think block would eat the
-    # small token budget and leave message.content empty, failing the check.
-    local url="http://localhost:${port}/v1/chat/completions"
-    local body
-    body="{\"model\": \"${model}\", \"max_tokens\": 32, \"temperature\": 0, \"chat_template_kwargs\": {\"enable_thinking\": false}, \"messages\": [{\"role\": \"user\", \"content\": \"Reply with OK.\"}]}"
-    local deadline=$(( $(date +%s) + timeout ))
-
-    # (1) Trigger the swap: llama-swap loads the model on the first request and
-    # holds that request open until the upstream server answers, so the
-    # trigger runs in the background while the poll below watches.
-    local trigger trigger_pid loaded=0
-    trigger="$(mktempfile smoke-trigger.json)"
-    curl -s --max-time $(( timeout + 120 )) "$url" -H 'Content-Type: application/json' -d "$body" \
-      > "$trigger" 2>/dev/null &
-    trigger_pid=$!
-
-    # (2) Bounded readiness poll — /running lists the models llama-swap has
-    # actually loaded (the same endpoint setup-llama-swap.sh advertises).
-    while (( $(date +%s) < deadline )); do
-      if curl -sf --max-time 15 "http://localhost:${port}/running" 2>/dev/null | grep -qF "$model"; then
-        loaded=1
-        break
-      fi
-      if ! kill -0 "$trigger_pid" 2>/dev/null; then
-        # The trigger returned already (answered, or failed fast) — its answer
-        # is the best evidence available, stop waiting.
-        loaded=1
-        break
-      fi
-      sleep 10
-    done
-
-    # (3) Assert a non-empty answer. Any connection reset during the swap now
-    # reads as "not yet", not as a failed model.
-    local resp ok=0
-    while :; do
-      resp="$(_tensorfold_chat_completion "$url" "$body" 120)"
-      if _tensorfold_answers "$resp"; then
-        ok=1
-        break
-      fi
-      (( $(date +%s) < deadline )) || break
-      sleep 10
-    done
-    kill "$trigger_pid" 2>/dev/null || true
-    wait "$trigger_pid" 2>/dev/null || true
-
-    if [[ "$ok" -eq 1 ]]; then
+    local rc=0
+    kw_llama_swap_smoke "$model" "http://localhost:${port}" "$timeout" "" "$smoke_body" || rc=$?
+    if [[ "$rc" == "0" ]]; then
       success "Smoke test passed — the model answers through llama-swap."
-    else
-      # error() exits: everything the operator has to know goes in this one
-      # message (review flash F5).
-      error "Smoke test failed — the model is not answering through llama-swap within ${timeout}s ($([ "$loaded" -eq 1 ] && echo "llama-swap reported the model loaded" || echo "the model never reached /running")).
-  Check:   curl http://localhost:${port}/running | jq .   and   docker logs -f ${container}
-  Retry:   curl -s http://localhost:${port}/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"${model}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with OK.\"}],\"max_tokens\":32}'
-  Re-run:  $0 --force (or --skip-smoke if you will fix this manually)."
+      return 0
     fi
-    return 0
+    # rc=2: the auth gate already said everything there is to say and named
+    # the key's location. Failing hard here would repeat that message as a
+    # timeout the run never actually waited out.
+    if [[ "$rc" == "2" ]]; then
+      return 1
+    fi
+
+    # error() exits: everything the operator has to know goes in this one
+    # message (review flash F5). Quote custom bodies for Bash; keep the
+    # traditional default text unchanged when no custom body was supplied.
+    local retry_body
+    if [[ -n "$smoke_body" ]]; then
+      printf -v retry_body '%q' "$smoke_body"
+    else
+      retry_body="'{\"model\":\"${model}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with OK.\"}],\"max_tokens\":32}'"
+    fi
+    # error() uses echo -e; preserve the %q backslashes through that printer.
+    retry_body="${retry_body//\\/\\\\}"
+    error "Smoke test failed — the model is not answering through llama-swap within ${timeout}s ($([ "${KW_SMOKE_LOADED:-0}" -eq 1 ] && echo "llama-swap reported the model loaded" || echo "the model never reached /running")).
+  Check:   curl http://localhost:${port}/running | jq .   and   docker logs -f ${container}
+  Key:     every request above is sent with the apiKeys bearer when the
+           config has one; if it still fails, run with
+           LLAMA_SWAP_API_KEY=<key> — a 401 is a missing key, not a slow model
+  Retry:   curl -s http://localhost:${port}/v1/chat/completions -H 'Content-Type: application/json' -d ${retry_body}
+  Re-run:  $0 --force (or --skip-smoke if you will fix this manually)."
   }
 fi
 
@@ -817,28 +669,22 @@ fi
 #   with nothing proven, so llama-swap is bounded-polled on /health and its
 #   model list is checked. It does NOT exercise the model — that gap is stated
 #   out loud by the caller.
+#
+#   Implementation: kw_llama_swap_require_up (lib/llama-swap-helper.sh),
+#   including the three-state diagnosis and the jq id-membership test — the
+#   listing check is now exact instead of grepping the raw body, like strix's
+#   always was. This wrapper keeps the fail-fast error() semantics and the
+#   task-local Re-run advice; the lib already printed the diagnosis above it.
 # ---------------------------------------------------------------------------
 if ! declare -F tensorfold_require_llama_swap_up > /dev/null 2>&1; then
   tensorfold_require_llama_swap_up() {
-    local model="$1" port="$2" timeout="${3:-60}" container="${4:-}"
+    local model="$1" port="$2" timeout="${3:-60}"
     step "Health check through llama-swap (http://localhost:${port})"
-    local deadline=$(( $(date +%s) + timeout ))
-    until curl -sf --max-time 10 "http://localhost:${port}/health" >/dev/null 2>&1; do
-      (( $(date +%s) < deadline )) \
-        || error "llama-swap is not answering on http://localhost:${port}/health within ${timeout}s.
-  Check:  systemctl status llama-swap; journalctl -u llama-swap -n 50
-  Re-run: $0 (the sync step restarts llama-swap only when its config changed)"
-      sleep 2
-    done
-
-    # /v1/models is served from config.yaml, so the entry must be listed even
-    # when the model is not loaded.
-    local models
-    models="$(curl -sf --max-time 10 "http://localhost:${port}/v1/models" 2>/dev/null || true)"
-    if ! printf '%s' "$models" | grep -qF "\"${model}\""; then
-      error "llama-swap answers /health but does not list ${model} in /v1/models.
+    if ! kw_llama_swap_require_up "$model" "http://localhost:${port}" "$timeout"; then
+      error "llama-swap is not serving ${model} through http://localhost:${port} — see the reason above.
   Check:  grep -A2 '${model}' $(kw_config_file models.yml)  and  tasks/sync-models.py
-  Re-run: $0 --force"
+  Re-run: $0 (the sync step restarts llama-swap only when its config changed)
+  Re-run: $0 --force (re-merges the catalog entry and retries the sync)"
     fi
     success "llama-swap is up and serves ${model} in /v1/models (model not loaded — smoke skipped)."
     return 0
@@ -874,22 +720,19 @@ fi
 # tensorfold_sibling_port_warning <port> <sibling_env_file...>
 #   Advisory cross-check between the two TensorFold installs (review 27B F11):
 #   8888 (Flash Next) and 8889 (27B) are only a convention, and the collision
-#   surfaces at first load (both containers bind the host network). Reads the
-#   sibling's own ${PROJECT_DIR}/.env PORT with env_file_get — never fatal,
-#   because a deliberately re-set port is the operator's business.
+#   surfaces at first load (both containers bind the host network).
+#
+#   The loop and the never-fatal contract live in
+#   kw_llama_swap_sibling_port_warning (lib/llama-swap-helper.sh); this
+#   wrapper is the TensorFold wording. The reader is now the quote-stripping
+#   kw_env_value instead of plain env_file_get — a superset, so a quoted
+#   sibling PORT now compares correctly where it silently missed before.
 # ---------------------------------------------------------------------------
 if ! declare -F tensorfold_sibling_port_warning > /dev/null 2>&1; then
   tensorfold_sibling_port_warning() {
     local port="$1"; shift
-    local env_file peer
-    for env_file in "$@"; do
-      [[ -f "$env_file" ]] || continue
-      peer="$(env_file_get "$env_file" PORT)"
-      if [[ "$peer" == "$port" ]]; then
-        warn "${env_file} also sets TensorFold port ${port} — the two containers collide on the host network at first load. Give one side another port (TENSORFOLD_PORT / TENSORFOLD_27B_PORT), then re-run both."
-      fi
-    done
-    return 0
+    kw_llama_swap_sibling_port_warning "$port" \
+      '%s also sets TensorFold port %s — the two containers collide on the host network at first load. Give one side another port (TENSORFOLD_PORT / TENSORFOLD_27B_PORT), then re-run both.' "$@"
   }
 fi
 

@@ -370,12 +370,16 @@ fi
 #   cannot install there directly (needs sudo).
 if ! declare -F env_file_write > /dev/null 2>&1; then
   env_file_write() {
-    local file="$1" tmp
+    local file="$1" tmp rc=0
     tmp="$(mktemp)"
     cat > "$tmp"
     install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$file" 2>/dev/null \
-      || { sudo install -m 600 -o root -g root "$tmp" "$file"; }
+      || sudo install -m 600 -o root -g root "$tmp" "$file" || rc=$?
+    # rm must not be the last command: its exit status is what a bare
+    # function body would return, and that is how both installs failing
+    # turned into a reported-successful write.
     rm -f "$tmp"
+    return "$rc"
   }
 fi
 

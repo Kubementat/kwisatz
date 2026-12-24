@@ -1,0 +1,64 @@
+# ${MISTRAL5_NANO_E32_TITLE} — Mistral 5 Nano on DGX Spark, E32 recipe.
+#
+# Catalog fragment rendered by tasks/setup-mistral5-nano.sh
+# --variant spark-e32 and merged additively into models.yml by
+# tasks/merge-model-entry.py.
+#
+# llama-swap owns the lifecycle:
+#   serve.cmd   — our wrapper. Upstream's start.sh returns after the engine is
+#                 up, so the wrapper starts it and then watches the process
+#                 inside the container; see mistral5-nano-e32-serve.sh for why that is the
+#                 part that matters.
+#   llamaSwap.cmdStop — upstream's stop.sh, via a wrapper, which kills vLLM
+#                 inside the container and leaves the container idle. That is
+#                 upstream's own model, so cmdStop is upstream's too.
+#   llamaSwap.proxy — the fixed host-network port vLLM binds inside the
+#                 container. llama-swap's ${PORT} macro would not point at it.
+#   checkEndpoint — /v1/models, NOT /health: the socket is up while the
+#                 weights are still being read, and a "port answers" check
+#                 would report ready during a load that takes minutes.
+providers:
+  - name: local
+    baseUrl: http://localhost:${LLAMA_SWAP_PORT}/v1
+    models:
+      # The id is what vLLM's --served-model-name reports: `mistral5-nano`.
+      # A catalog name that does not match it would have the API answer with a
+      # different model id than the catalog promised, and llama-swap rewrites
+      # only the inbound field.
+      - name: ${MISTRAL5_NANO_E32_MODEL_NAME}
+        type: local
+        env:
+          # llama-swap runs cmd as root with ProtectHome=read-only, so nothing
+          # the service writes may live under the invoking user's home.
+          - name: NEMO_HOME
+            value: ${MISTRAL5_NANO_E32_NEMO_HOME}
+          - name: MODEL_DIR
+            value: ${MISTRAL5_NANO_E32_MODEL_DIR}
+          - name: STATE_DIR
+            value: ${STATE_DIR}
+        download:
+          - >-
+            [[ -f ${STATE_DIR}/prepared ]] ||
+            STATE_DIR=${STATE_DIR} CONTAINER=${MISTRAL5_NANO_E32_CONTAINER_NAME} bash ${PROJECT_DIR}/mistral5-nano-e32-prepare.sh
+        serve:
+          cmd: "bash ${PROJECT_DIR}/mistral5-nano-e32-serve.sh"
+        llamaSwap:
+          cmdStop: "bash ${PROJECT_DIR}/mistral5-nano-e32-stop.sh"
+          unloadTimeout: 90
+          proxy: "http://127.0.0.1:${MISTRAL5_NANO_E32_PORT}"
+          checkEndpoint: "/v1/models"
+          # First-load wait is the GLOBAL llama-swap healthCheckTimeout, which
+          # the setup script raises to ${MISTRAL5_NANO_E32_HEALTH_TIMEOUT}; per-model values
+          # are ignored by llama-swap. Never auto-unload: this box keeps one
+          # model resident, and an eviction is a multi-minute restart for the
+          # next client.
+          ttl: 0
+          aliases: ${MISTRAL5_NANO_E32_ALIASES_YAML_LIST}
+        agent:
+          contextWindow: ${MISTRAL5_NANO_E32_CONTEXT_WINDOW}
+          maxTokens: ${MISTRAL5_NANO_E32_MAX_TOKENS}
+          reasoning: ${MISTRAL5_NANO_E32_REASONING}
+          # What the engine's own modality column claims, not what the model
+          # release says: a client told this entry takes video and gets an
+          # error has learned something in the worst possible way.
+          input: ${MISTRAL5_NANO_E32_INPUT_YAML_LIST}

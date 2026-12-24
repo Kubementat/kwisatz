@@ -1,0 +1,65 @@
+# ${MISTRAL5_NANO_STRIX_TITLE} — Mistral 5 Nano on AMD Strix Halo (Ryzen AI MAX+ / gfx1151).
+#
+# Catalog fragment rendered by tasks/setup-mistral5-nano.sh
+# --variant strix-crucible and merged additively into models.yml by
+# tasks/merge-model-entry.py.
+#
+# llama-swap owns the lifecycle:
+#   serve.cmd   — our wrapper. It `exec`s `crucible serve`, which blocks for
+#                 the engine's lifetime, so llama-swap can track the process.
+#   cmdStop     — deliberately ABSENT. There is no container and no daemon:
+#                 whatever llama-swap started IS the engine, so killing the cmd
+#                 is stopping the model. A cmdStop script would only race with
+#                 the unload already under way.
+#   llamaSwap.proxy — crucible binds a fixed loopback port, so requests are
+#                 proxied there rather than to a llama-swap-spawned port.
+#   checkEndpoint — /v1/models, NOT /health. crucible opens its socket before
+#                 the weights are resident (it answers /health while loading),
+#                 so a "port answers" check reports ready during a load that
+#                 takes minutes on this hardware and would be counted as a
+#                 failed health check.
+#
+# The wrapper passes --model-id mistral5-nano, so the engine and the catalog
+# use the same public id in responses. No legacy aliases are advertised.
+providers:
+  - name: local
+    baseUrl: http://localhost:${LLAMA_SWAP_PORT}/v1
+    models:
+      - name: ${MISTRAL5_NANO_STRIX_MODEL_NAME}
+        type: local
+        env:
+          # llama-swap runs cmd as root with ProtectHome=read-only, so nothing
+          # the service writes may live under the invoking user's home. The
+          # engine install and the state dir sit under PROJECT_DIR/STATE_DIR.
+          - name: HF_CACHE
+            value: ${HF_CACHE_DIR}
+          - name: STATE_DIR
+            value: ${STATE_DIR}
+          # The checkpoint directory, not one file: the serve wrapper resolves
+          # the weights inside it at load time. The catalog must not carry a
+          # filename that could disagree with the wrapper.
+          - name: MISTRAL5_NANO_MODEL_CACHE
+            value: ${MISTRAL5_NANO_STRIX_MODEL_PATH}
+        download:
+          - >-
+            [[ -f ${STATE_DIR}/weights ]] ||
+            STATE_DIR=${STATE_DIR} bash ${PROJECT_DIR}/mistral5-nano-prepare.sh
+        serve:
+          cmd: "bash ${PROJECT_DIR}/mistral5-nano-serve.sh"
+        llamaSwap:
+          # No cmdStop — see the header.
+          unloadTimeout: 60
+          proxy: "http://127.0.0.1:${MISTRAL5_NANO_STRIX_PORT}"
+          checkEndpoint: "/v1/models"
+          # The first-load wait is the GLOBAL llama-swap healthCheckTimeout,
+          # which the setup script raises to ${MISTRAL5_NANO_STRIX_HEALTH_TIMEOUT}. Never
+          # auto-unload: this box can keep exactly one model resident, so a
+          # background eviction is a random multi-minute pause for whoever asks
+          # next.
+          ttl: 0
+          aliases: ${MISTRAL5_NANO_STRIX_ALIASES_YAML_LIST}
+        agent:
+          contextWindow: ${MISTRAL5_NANO_STRIX_CONTEXT_WINDOW}
+          maxTokens: ${MISTRAL5_NANO_STRIX_MAX_TOKENS}
+          reasoning: ${MISTRAL5_NANO_STRIX_REASONING}
+          input: ${MISTRAL5_NANO_STRIX_INPUT_YAML_LIST}

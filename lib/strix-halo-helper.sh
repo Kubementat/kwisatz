@@ -70,20 +70,31 @@
 #   only. Every write belongs to a task script.
 #
 # NOTE ON THE TENSORFOLD LIBRARY
-#   This file deliberately does NOT share functions with
-#   lib/tensorfold-helper.sh, even where the code is nearly identical (the
-#   models-entry merge, the sync, the serve.env convergence, the smoke-test
-#   shape). Those functions changed semantics during TensorFold development —
-#   the serve.env convergence and the models-entry merge both did — and the
-#   Strix work has no validated DGX path yet. Importing them across libraries
-#   would couple two stacks that are free to diverge. What is copied says so
-#   at the copy site. If the two stacks ever converge onto one engine, that is
-#   the moment to factor the shared core out — not before.
+#   What both stacks run identically — the llama-swap procedures — lives in
+#   lib/llama-swap-helper.sh: the smoke test, the healthCheckTimeout raise,
+#   the config-writable probe, and the sync-with-restart discipline (the
+#   strix implementations are the base there). Everything else this file
+#   deliberately does NOT share with lib/tensorfold-helper.sh, even where the
+#   code is nearly identical (the models-entry merge, the serve.env
+#   convergence). Those functions changed semantics during TensorFold
+#   development — the serve.env convergence and the models-entry merge both
+#   did — and the Strix work has no validated DGX path yet. Importing them
+#   across libraries would couple two stacks that are free to diverge. What is
+#   copied says so at the copy site. If the two stacks ever converge onto one
+#   engine, that is the moment to factor the shared core out — not before.
 # =============================================================================
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
   warn "lib/strix-halo-helper.sh sourced without SCRIPT_DIR set"
 fi
+
+# The llama-swap procedures both stacks validated to the same shape (the
+# smoke test, the health-timeout raise, the config-writable probe, the
+# sync-with-restart discipline) live in lib/llama-swap-helper.sh — everything
+# the header above says to keep separate stays separate.
+# shellcheck source=llama-swap-helper.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)/llama-swap-helper.sh" \
+  || { err_msg "cannot source lib/llama-swap-helper.sh"; return 1; }
 
 # Floors the gates compare against. Set here so every consumer — including a
 # plain `source` outside a task, where no task defaults exist — gets the same
@@ -1262,18 +1273,28 @@ if ! declare -F require_free_space &>/dev/null; then
     local need_gb="${2:-0}"
     local what="${3:-the download}"
     local avail_kb avail_gb
-    avail_kb=$(df -Pk "$where" 2>/dev/null | awk 'NR==2 {print $4}') || {
+    # df needs a path that exists, and the directories a task is about to make
+    # live on the filesystem they would be written to. Probing the nearest
+    # existing ancestor is what makes the gate mean something for a not-yet-
+    # created /srv/<service>; before that, "could not read free space" was a
+    # warning plus a return 0, so the gate passed on a directory it had never
+    # looked at — which is exactly the case where it is needed most.
+    local probe="$where"
+    while [[ ! -e "$probe" && "$probe" != "/" ]]; do probe="$(dirname "$probe")"; done
+    avail_kb=$(df -Pk "$probe" 2>/dev/null | awk 'NR==2 {print $4}') || {
       warn "could not read free space on $where"
       return 0
     }
     [[ "$avail_kb" =~ ^[0-9]+$ ]] || return 0
     avail_gb=$((avail_kb / 1048576))
+    local on=""
+    [[ "$probe" == "$where" ]] || on=" (on the filesystem of ${probe})"
     if ((avail_gb < need_gb)); then
-      err_msg "Not enough free space on $where: ${avail_gb} GB available, ${need_gb} GB needed for ${what}."
+      err_msg "Not enough free space on $where${on}: ${avail_gb} GB available, ${need_gb} GB needed for ${what}."
       err_msg "Free up space or point MODEL_CACHE_DIR at a larger filesystem."
       return 1
     fi
-    info "Disk headroom on $where: ${avail_gb} GB free (>= ${need_gb} GB needed for ${what})"
+    info "Disk headroom on $where${on}: ${avail_gb} GB free (>= ${need_gb} GB needed for ${what})"
   }
 fi
 
@@ -1732,143 +1753,38 @@ if ! declare -F strix_merge_model_entry > /dev/null 2>&1; then
 fi
 
 # strix_require_llama_swap_config_writable <config_file>
-#   Read-only probe: will the sync that runs AFTER the downloads be able to
-#   write llama-swap's config.yaml? The expensive part of a Strix run is the
-#   ~95 GB weight pull, so the answer is needed before it, not after it.
-#
-#   Contract, deliberately the same one sync_models/llama_swap.py's pre-flight
-#   applies, so the probe's verdict and the later action's verdict cannot
-#   disagree: PASS when the file is missing, or when either the file or its
-#   directory is writable. Both writers REPLACE the file (mktemp in the parent
-#   dir + os.replace), so directory write access alone is enough, and a cold
-#   install must not be blocked over a file that does not exist yet.
+#   The implementation and its rationale live in lib/llama-swap-helper.sh's
+#   kw_llama_swap_config_writable — this is the strix-facing name.
 if ! declare -F strix_require_llama_swap_config_writable > /dev/null 2>&1; then
   strix_require_llama_swap_config_writable() {
-    local config_file="${1:?strix_require_llama_swap_config_writable: no config file}"
-    local dir
-    dir="$(dirname "$config_file")"
-    if [[ ! -e "$config_file" ]]; then
-      if [[ ! -d "$dir" ]]; then
-        warn "No ${dir} yet — llama-swap is not configured, so there is no config to make writable."
-      fi
-      return 0
-    fi
-    if [[ -w "$config_file" || -w "$dir" ]]; then
-      return 0
-    fi
-    err_msg "llama-swap config not writable: ${config_file} — one re-run of tasks/setup-llama-swap.sh converges its ownership (that file belongs to the user running the sync), or fix it by hand and re-run: sudo chown $(id -un):$(id -gn) ${config_file}. Nothing has been downloaded yet: the weights are still upstream, which is the only reason this is cheap to say."
+    kw_llama_swap_config_writable "$@"
   }
 fi
 
 # strix_llama_swap_raise_health_timeout <config_file> <seconds>
-#   A ~95 GB first load does not fit in llama-swap's 120 s default, and it
-#   would get its container killed mid-read and report that as a startup
-#   failure. healthCheckTimeout is a GLOBAL key (llama-swap overwrites every
-#   per-model value with it), so this raises the top-level key and nothing else.
-#
-#   Targeted textual edit rather than a YAML round-trip: config.yaml carries
-#   ~250 lines of comments documenting every other option, and a round-trip
-#   would silently throw them away.
-#
-#   Sets STRIX_HEALTH_TIMEOUT_BUMPED=1 when the file changed, so the sync below
-#   knows to force the restart that loads the new value.
+#   Implementation: kw_llama_swap_raise_health_timeout in
+#   lib/llama-swap-helper.sh; this wrapper keeps the strix-facing name and
+#   copies the bumped flag into STRIX_HEALTH_TIMEOUT_BUMPED.
 if ! declare -F strix_llama_swap_raise_health_timeout > /dev/null 2>&1; then
   strix_llama_swap_raise_health_timeout() {
-    local config_file="$1" need="${2:?strix_llama_swap_raise_health_timeout: no seconds}"
     STRIX_HEALTH_TIMEOUT_BUMPED=0
-    step "Ensuring llama-swap healthCheckTimeout >= ${need}s"
-    if [[ ! -f "$config_file" ]]; then
-      info "No ${config_file} yet — nothing to raise (run tasks/setup-llama-swap.sh first)."
-      return 0
-    fi
-
-    if [[ ! -w "$config_file" && ! -w "$(dirname "$config_file")" ]]; then
-      err_msg "llama-swap config not writable: ${config_file} — fix ownership/permissions or run as a user with write access, then re-run. Nothing else in ${config_file} was touched."
-      return 1
-    fi
-
-    # Column 0 is what makes it the global key — an indented occurrence lives
-    # inside a model mapping and is not this setting.
-    local cur
-    cur="$(sed -n 's/^healthCheckTimeout:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$config_file" | tail -1)"
-    # Missing key => llama-swap's own default (120 s), not the template's 500.
-    cur="${cur:-120}"
-    if ((cur >= need)); then
-      info "healthCheckTimeout already ${cur} >= ${need} (global key)."
-      return 0
-    fi
-
-    local tmp
-    tmp="$(mktempfile config.yaml)"
-    sed -E "s/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/" "$config_file" >"$tmp" \
-      || {
-      err_msg "could not read ${config_file} — apply the change by hand: sudo sed -i 's/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/' ${config_file}"
-      rm -f -- "$tmp"
-      return 1
-    }
-    if ! grep -q "^healthCheckTimeout:" "$tmp"; then
-      printf '\nhealthCheckTimeout: %s\n' "$need" >>"$tmp"
-    fi
-    # Mode 600, not 644: this rewrite is the one moment a task touches
-    # config.yaml outside the installer, and 644 would leave a file that can
-    # carry apiKeys world-readable afterwards. Ownership travels with the
-    # installer's rule (the invoking user); see tasks/setup-llama-swap.sh.
-    if ! install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file" 2>/dev/null \
-      && ! sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "$tmp" "$config_file"; then
-      err_msg "cannot update ${config_file} — apply it by hand and re-run: sudo sed -i 's/^healthCheckTimeout:.*/healthCheckTimeout: ${need}/' ${config_file}"
-      rm -f -- "$tmp"
-      return 1
-    fi
-    rm -f -- "$tmp"
-    STRIX_HEALTH_TIMEOUT_BUMPED=1
-    info "healthCheckTimeout raised ${cur} -> ${need} (global key; comments in ${config_file} preserved)."
+    kw_llama_swap_raise_health_timeout "$@"
+    local rc=$?
+    STRIX_HEALTH_TIMEOUT_BUMPED="${KW_HEALTH_TIMEOUT_BUMPED:-0}"
+    return "$rc"
   }
 fi
 
 # strix_sync_llama_swap <config_file> <llama_swap_port> <container>
-#   Merge models.yml into config.yaml and restart only when something changed.
-#
-#   This discipline is the whole reason the function exists: llama-swap is a
-#   live queue, and a restart drops every loaded model and every waiting
-#   request. Unchanged therefore means untouched — no restart, no health poll.
-#
-#   The hash before/after the sync is what makes the healthTimeout raise
-#   reliable: sync-models.py restarts only when it has something to write, so
-#   when the raise edited the file but the merge did not, the raised value is
-#   never loaded unless this function forces the restart itself.
+#   Implementation: kw_llama_swap_sync in lib/llama-swap-helper.sh. This
+#   wrapper hands it the strix-side sync script and clears
+#   STRIX_HEALTH_TIMEOUT_BUMPED when the sync is done.
 if ! declare -F strix_sync_llama_swap > /dev/null 2>&1; then
   strix_sync_llama_swap() {
-    local config_file="$1" port="$2" container="${3:-}"
-    step "Syncing llama-swap (tasks/sync-models.py)"
-    local before="" after
-    if [[ -f "$config_file" ]]; then
-      before="$(sha256sum "$config_file" 2>/dev/null | cut -d' ' -f1)"
-    fi
-    if ! python3 "${SCRIPT_DIR:-.}/sync-models.py"; then
-      err_msg "sync-models.py failed — check ${config_file} and re-run."
-      return 1
-    fi
-
-    if [[ "${STRIX_HEALTH_TIMEOUT_BUMPED:-0}" == "1" && -n "$before" && -f "$config_file" ]]; then
-      after="$(sha256sum "$config_file" 2>/dev/null | cut -d' ' -f1)"
-      if [[ "$before" == "$after" ]]; then
-        info "The raise changed config.yaml but sync-models.py found nothing to write — restarting llama-swap so the new healthCheckTimeout is loaded."
-        warn "llama-swap restarts now. If ${container:-the model container} was running, remove it before the next load: docker rm -f ${container:-<container>}"
-        sudo systemctl restart llama-swap \
-          || error "could not restart llama-swap — run: sudo systemctl restart llama-swap (and re-run this script)."
-        local deadline=$((SECONDS + 60))
-        until curl -sf --max-time 5 "http://127.0.0.1:${port}/health" >/dev/null 2>&1; do
-          ((SECONDS < deadline)) \
-            || {
-            err_msg "llama-swap did not answer /health within 60 s after the restart — check: systemctl status llama-swap; journalctl -u llama-swap -n 50"
-            return 1
-          }
-          sleep 2
-        done
-      fi
-    fi
+    local rc=0
+    kw_llama_swap_sync "$1" "$2" "$3" "${SCRIPT_DIR:-.}/sync-models.py" || rc=$?
     STRIX_HEALTH_TIMEOUT_BUMPED=0
-    success "llama-swap in sync."
+    return "$rc"
   }
 fi
 
@@ -1899,11 +1815,12 @@ fi
 # =============================================================================
 
 # strix_env_value <file> <KEY>
-#   env_file_get plus the one thing its generic rule cannot do: values in the
-#   service .env are double-quoted (the file is sourced, so `KEY=a b` without
-#   quotes would run `b` as a command), and a reader that does not strip them
+#   The strix-facing name for the quote-stripping reader; the implementation
+#   is kw_env_value in lib/llama-swap-helper.sh (needed because values in the
+#   service .env are double-quoted — the file is sourced, so `KEY=a b` without
+#   quotes would run `b` as a command — and a reader that does not strip them
 #   compares `"qwen38-27b-gufo"` against `qwen38-27b-gufo` and concludes they
-#   are different things.
+#   are different things). Tasks call this name, so it stays.
 if ! declare -F strix_env_value > /dev/null 2>&1; then
   # strix_env_key_present <file> <key>
   #   Is the KEY there, in any state? env_file_get answers "what is the value"
@@ -1916,14 +1833,7 @@ if ! declare -F strix_env_value > /dev/null 2>&1; then
   }
 
   strix_env_value() {
-    local value
-    value="$(env_file_get "$1" "$2" 2>/dev/null)" || return 1
-    value="${value#"${value%%[![:space:]]*}"}"
-    value="${value%"${value##*[![:space:]]}"}"
-    if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then
-      value="${value:1:${#value} - 2}"
-    fi
-    printf '%s\n' "$value"
+    kw_env_value "$@"
   }
 fi
 
@@ -1937,9 +1847,11 @@ fi
 #   containers try to bind — by which point the operator has already waited
 #   through two model loads to notice.
 #
-#   Reads the sibling's own .env PORT through strix_env_value, so a deliberately
-#   re-set port is honoured and a quoted one is compared unquoted. Never fatal, because re-setting a port is the
-#   operator's business; saying it once, at install time, is the point.
+#   The loop, the reader and the never-fatal contract live in
+#   kw_llama_swap_sibling_port_warning (lib/llama-swap-helper.sh); this
+#   wrapper is the Gufo wording. Reads the sibling's own .env PORT
+#   quote-stripped, so a deliberately re-set port is honoured and a quoted one
+#   is compared unquoted.
 # strix_sibling_container_warning <model_name> <sibling_env_file>
 #   "Who else is on this box?" — printed as one status line, not an alarm.
 #
@@ -1975,15 +1887,8 @@ if ! declare -F strix_sibling_port_warning > /dev/null 2>&1; then
   strix_sibling_port_warning() {
     local port="$1"
     shift
-    local env_file peer
-    for env_file in "$@"; do
-      [[ -f "$env_file" ]] || continue
-      peer="$(strix_env_value "$env_file" PORT || true)"
-      if [[ "$peer" == "$port" ]]; then
-        warn "${env_file} also sets port ${port} — the two Gufo containers collide on the host network at first load. Give one side another port (GUFO_PORT / GUFO_27B_PORT), then re-run both tasks."
-      fi
-    done
-    return 0
+    kw_llama_swap_sibling_port_warning "$port" \
+      '%s also sets port %s — the two Gufo containers collide on the host network at first load. Give one side another port (GUFO_PORT / GUFO_27B_PORT), then re-run both tasks.' "$@"
   }
 fi
 
@@ -2229,49 +2134,14 @@ fi
 # Inference latency is minutes; a container that is up is not a container that
 # answers, and if the helper is opaque the operator cannot tell whether the
 # engine or the proxy failed.
-# llama-swap can be configured with `apiKeys:` in its config.yaml. It then
-# rejects every request that carries no key — except /health, which answers
-# unauthenticated. That combination is what makes this a silent failure: "the
-# proxy is reachable" stays green, /running, /v1/models and
-# /v1/chat/completions all answer 401, and a smoke test polls a deadline it can
-# never satisfy while reading it as a slow load.
-#
-# Resolved once per run, used in a header only: the key is never printed and
-# never substituted into a generated file, per the secrets rule. LLAMA_SWAP_API_KEY
-# wins; otherwise the first apiKeys entry of the live llama-swap config.
-_strix_llama_swap_auth() {
-  local key="${LLAMA_SWAP_API_KEY:-}"
-  if [[ -z "$key" ]]; then
-    local cfg="${LLAMA_SWAP_CONFIG:-${LLAMA_SWAP_DIR:-/srv/llama-swap}/config/config.yaml}"
-    if [[ -r "$cfg" ]] && command -v python3 >/dev/null 2>&1; then
-      key="$(python3 - "$cfg" 2>/dev/null <<'PY' || true
-import sys
-import yaml
-
-try:
-    with open(sys.argv[1]) as f:
-        cfg = yaml.safe_load(f) or {}
-except Exception:
-    sys.exit(0)
-keys = cfg.get("apiKeys") or []
-print(keys[0] if keys else "")
-PY
-)"
-    fi
-  fi
-  _STRIX_AUTH_ARGS=()
-  [[ -n "$key" ]] && _STRIX_AUTH_ARGS=(-H "Authorization: Bearer ${key}")
-  _STRIX_AUTH_DONE=1
-  return 0
-}
-
-# curl with the proxy's key attached when it has one. The header arguments go
-# first so the caller's own flags stay readable; a box without apiKeys gets the
-# plain curl it used to get.
-_strix_curl() {
-  [[ -n "${_STRIX_AUTH_DONE:-}" ]] || _strix_llama_swap_auth
-  curl ${_STRIX_AUTH_ARGS[@]+"${_STRIX_AUTH_ARGS[@]}"} "$@"
-}
+# curl with the proxy's key attached when it has one — the strix wrapper
+# around lib/llama-swap-helper.sh's kw_llama_swap_curl, kept so existing call
+# sites and task-local overrides keep working.
+if ! declare -F _strix_curl > /dev/null 2>&1; then
+  _strix_curl() {
+    kw_llama_swap_curl "$@"
+  }
+fi
 
 _strix_chat_completion() {
   local url="$1"
@@ -2302,19 +2172,13 @@ _strix_smoke_body() {
   printf '{"model":"%s","max_tokens":32,"temperature":0,"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"user","content":"Reply with OK."}]}' "$1"
 }
 
-# True when the response carries a non-empty assistant message.
-#
-# Checking the payload and not just the HTTP status is the point: 200 with an
-# empty choices array is a real thing that happens to a container that is
-# running and broken.
-_strix_answers() {
-  local json="${1:-}"
-  [[ -n "$json" ]] || return 1
-  local content
-  content="$(jq -r '.choices[0].message.content // empty' <<<"$json" 2>/dev/null)" \
-    || return 1
-  [[ -n "$content" ]]
-}
+# True when the response carries a non-empty assistant message. The check
+# itself lives in lib/llama-swap-helper.sh; this is the strix-facing name.
+if ! declare -F _strix_answers > /dev/null 2>&1; then
+  _strix_answers() {
+    kw_llama_swap_answers "$1"
+  }
+fi
 
 # Wait until the engine's own readiness answer.
 #
@@ -2338,8 +2202,7 @@ strix_wait_for_engine_readiness() {
       if [[ -z "$model" ]]; then
         return 0
       fi
-      if jq -e --arg m "$model" '[.data[]?.id] | index($m)' \
-        <<<"$body" >/dev/null 2>&1; then
+      if kw_llama_swap_lists_model "$body" "$model"; then
         return 0
       fi
     fi
@@ -2350,7 +2213,10 @@ strix_wait_for_engine_readiness() {
 
 # End-to-end smoke test.
 #
-# The two-endpoint distinction is what makes a failure actionable:
+# The procedure is shared — kw_llama_swap_smoke in lib/llama-swap-helper.sh
+# runs the auth gate, the background trigger, the readiness poll and the
+# bounded assert. What stays here is the verdict wording that is strix's own:
+# the two-endpoint distinction that makes a failure actionable.
 #
 #   127.0.0.1:<proxy-port>/v1/chat/completions  -> llama-swap is on the path
 #   127.0.0.1:<engine-port>/v1/chat/completions -> the engine answers by itself
@@ -2359,154 +2225,58 @@ strix_wait_for_engine_readiness() {
 # engine's. Reporting both together is reporting nothing.
 #
 #   strix_smoke_test <name> <proxy-url> <engine-port> <timeout>
-#
-# Shape, and the reason for it: the trigger runs in the background while a
-# bounded poll watches. The first request through llama-swap IS the model load,
-# and a 115 GB checkpoint holds that request open for minutes — a synchronous
-# trigger would sit inside curl for its own whole timeout, and a hung proxy and
-# a slow load would be the same message.
-strix_smoke_test() {
-  local model_name="$1"
-  local proxy_url="$2"
-  local engine_port="$3"
-  local timeout="${4:-600}"
+if ! declare -F strix_smoke_test > /dev/null 2>&1; then
+  strix_smoke_test() {
+    local model_name="$1"
+    local proxy_url="$2"
+    local engine_port="$3"
+    local timeout="${4:-600}"
 
-  step "Smoke test"
+    step "Smoke test"
 
-  # Ask the proxy once, authenticated, before anything else. /health is exempt
-  # from apiKeys, so this is the only cheap probe that distinguishes "the model
-  # is slow to load" from "no request has been accepted at all" — and that
-  # difference is ten minutes of waiting for nothing.
-  local code
-  code="$(_strix_curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-    "${proxy_url}/v1/models" 2>/dev/null || true)"
-  if [[ "$code" == "401" || "$code" == "403" ]]; then
-    err_msg "llama-swap answered HTTP ${code} on ${proxy_url}/v1/models: it is configured"
-    err_msg "with apiKeys and this run has no key to send, so no request — including the"
-    err_msg "one that would load the model — has been accepted. Run the task once with:"
-    err_msg "  LLAMA_SWAP_API_KEY=<the key in ${LLAMA_SWAP_DIR:-/srv/llama-swap}/config/config.yaml> $0"
+    local rc=0
+    kw_llama_swap_smoke "$model_name" "$proxy_url" "$timeout" "$engine_port" || rc=$?
+    if [[ "$rc" == "0" ]]; then
+      info "Smoke test passed — ${model_name} answered through llama-swap"
+      return 0
+    fi
+    # rc=2: the auth gate already said everything there is to say, and which
+    # side broke is unknowable until a key is in the request. Re-diagnosing
+    # here would just repeat, twice, that the model did not answer.
+    if [[ "$rc" == "2" ]]; then
+      return 1
+    fi
+
+    # Which side broke. This is what separates a smoke test that helps from
+    # one that repeats that something failed.
+    local direct
+    direct="$(_strix_chat_completion "http://127.0.0.1:${engine_port}" "$KW_SMOKE_BODY" 120)"
+    if _strix_answers "$direct"; then
+      warn "Smoke test failed: the engine answers directly, the proxy path did not — check llama-swap logs"
+      warn "  journalctl -u llama-swap --no-pager -n 50"
+    else
+      warn "Smoke test failed: ${model_name} gave no assistant answer on port ${engine_port}"
+      warn "  docker logs $(docker ps --filter publish="${engine_port}" --format '{{.Names}' | head -1)"
+      warn "  and did the load itself finish:  docker ps -a --filter name=${model_name}"
+    fi
     return 1
-  fi
-
-  local body
-  body="$(_strix_smoke_body "$model_name")"
-  local deadline=$(( $(date +%s) + timeout ))
-
-  local trigger
-  trigger="$(mktempfile smoke-trigger.json)"
-  _strix_curl -s --max-time $((timeout + 120)) \
-    -H 'Content-Type: application/json' -d "$body" \
-    "${proxy_url}/v1/chat/completions" >"$trigger" 2>/dev/null &
-  local trigger_pid=$!
-
-  # Is it loaded — by llama-swap's /running, or by the engine's own endpoint?
-  # /v1/models and not /health because Gufo binds the port before the weights
-  # are resident, and it must list THIS id: "a model is up" is not the question.
-  local loaded=0 body_resp=""
-  while (($(date +%s) < deadline)); do
-    if _strix_curl -sf --max-time 10 "http://127.0.0.1:${LLAMA_SWAP_PORT:-8080}/running" 2>/dev/null |
-      grep -qi "$model_name"; then
-      loaded=1
-      break
-    fi
-    if body_resp="$(curl -sf --max-time 10 "http://127.0.0.1:${engine_port}/v1/models" 2>/dev/null)" \
-      && jq -e --arg m "$model_name" '[.data[]?.id] | index($m)' <<<"$body_resp" >/dev/null 2>&1; then
-      loaded=1
-      break
-    fi
-    # The trigger came back by itself — answered, or failed fast. Its response
-    # is the evidence; waiting for nothing is not information.
-    if ! kill -0 "$trigger_pid" 2>/dev/null; then
-      loaded=1
-      break
-    fi
-    sleep 5
-  done
-  if [[ "$loaded" != "1" ]]; then
-    warn "Nothing reported ${model_name} as loaded within ${timeout}s — asking both sides anyway"
-  fi
-
-  # The assertion. Retry until the deadline: a response that arrived before the
-  # load finished is not a failure, it is the wrong moment.
-  local json=""
-  while :; do
-    if [[ -s "$trigger" ]]; then
-      json="$(cat "$trigger" 2>/dev/null || true)"
-      if _strix_answers "$json"; then
-        break
-      fi
-    fi
-    if (($(date +%s) >= deadline)); then
-      break
-    fi
-    json="$(_strix_chat_completion "$proxy_url" "$body" 120)"
-    if _strix_answers "$json"; then
-      break
-    fi
-    sleep 5
-  done
-
-  kill "$trigger_pid" 2>/dev/null || true
-  wait "$trigger_pid" 2>/dev/null || true
-  rm -f -- "$trigger"
-
-  if _strix_answers "$json"; then
-    info "Smoke test passed — ${model_name} answered through llama-swap"
-    return 0
-  fi
-
-  # Which side broke. This is what separates a smoke test that helps from one
-  # that repeats that something failed.
-  local direct
-  direct="$(_strix_chat_completion "http://127.0.0.1:${engine_port}" "$body" 120)"
-  if _strix_answers "$direct"; then
-    warn "Smoke test failed: the engine answers directly, the proxy path did not — check llama-swap logs"
-    warn "  journalctl -u llama-swap --no-pager -n 50"
-  else
-    warn "Smoke test failed: ${model_name} gave no assistant answer on port ${engine_port}"
-    warn "  docker logs $(docker ps --filter publish="${engine_port}" --format '{{.Names}}' | head -1)"
-    warn "  and did the load itself finish:  docker ps -a --filter name=${model_name}"
-  fi
-  return 1
-}
+  }
+fi
 
 # Is llama-swap actually up?
 #
+# Implementation: kw_llama_swap_require_up in lib/llama-swap-helper.sh.
 # Distinguishes three states because "not reachable" is not one state and the
 # fix differs completely: installed but stopped (start it), never installed
-# (run setup-llama-swap.sh), running but unhealthy (check its logs).
+# (run setup-llama-swap.sh), running but unhealthy (check its logs). This
+# wrapper hands it the strix-side url and the 5 s window that keeps its
+# one-shot probe behavior, plus the setup-llama-swap.sh hint the lib prints
+# when nothing listens.
 strix_require_llama_swap_up() {
   local model="${1:-}"
   local port="${2:-${LLAMA_SWAP_PORT:-8080}}"
-  local health_url="http://127.0.0.1:${port}/health"
-  local models_url="http://127.0.0.1:${port}/v1/models"
-  if ! curl -sf --max-time 5 "$health_url" >/dev/null 2>&1; then
-    if ss -tlnp 2>/dev/null | grep -q ":${port}"; then
-      err_msg "llama-swap port ${port} is open but /health is not answering."
-      err_msg "Check: journalctl -u llama-swap --no-pager -n 50"
-      return 1
-    fi
-    err_msg "llama-swap is not running (nothing listens on port ${port})."
-    err_msg "Install it first:  ${SCRIPT_DIR:-.}/setup-llama-swap.sh"
-    return 1
-  fi
-  info "llama-swap is reachable ($health_url)"
-  # The catalog half. A restart or a failed sync can leave llama-swap healthy
-  # and simply not knowing about this model, and "healthy" without the id is
-  # the exact state that makes --skip-smoke useless as a gate.
-  if [[ -n "$model" ]]; then
-    local body
-    if body="$(_strix_curl -sf --max-time 5 "$models_url" 2>/dev/null)" \
-      && jq -e --arg m "$model" '[.data[]?.id] | index($m)' <<<"$body" >/dev/null 2>&1; then
-      info "llama-swap lists ${model}"
-    else
-      err_msg "llama-swap is healthy but does not list ${model} in ${models_url}."
-      err_msg "The entry did not make it into config.yaml — re-run and check the sync output, or:"
-      err_msg "  grep -n '${model}' ${LLAMA_SWAP_DIR:-/srv/llama-swap}/config/config.yaml"
-      return 1
-    fi
-  fi
-  return 0
+  kw_llama_swap_require_up "$model" "http://127.0.0.1:${port}" 5 \
+    "${SCRIPT_DIR:-.}/setup-llama-swap.sh"
 }
 
 # =============================================================================
@@ -2783,7 +2553,7 @@ if ! declare -F strix_status_engine > /dev/null 2>&1; then
     local port="$1" model="${2:-}" body
     if body="$(curl -sf --max-time 3 "http://127.0.0.1:${port}/v1/models" 2>/dev/null)"; then
       if [[ -n "$model" ]] \
-        && ! jq -e --arg m "$model" '[.data[]?.id] | index($m)' <<<"$body" >/dev/null 2>&1; then
+        && ! kw_llama_swap_lists_model "$body" "$model"; then
         echo -e "  ${BOLD}Engine API:${RESET}    ${YELLOW}port ${port} answers /v1/models but does not list ${model}${RESET}"
       else
         echo -e "  ${BOLD}Engine API:${RESET}    ${GREEN}ready on 127.0.0.1:${port}${RESET} (/v1/models)"
