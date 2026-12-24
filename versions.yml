@@ -536,3 +536,57 @@ omnivoice:
   package: https://github.com/ServeurpersoCom/omnivoice.cpp
   version: "master"
   digest: "a650381a67905fd6ad08b323ed026b042a07b623"
+
+# ── Mistral 5 Nano ───────────────────────────────────────────────────────────
+# One model, two boxes, two engines; everything here is read through kw_* so no
+# version literal lives in tasks/ (tests/unit/test_versions.py). The weight
+# revision is RECORD-only on the Spark path: E32 works off a snapshot dir and
+# nothing at runtime compares it. It is pinned for strix-crucible, whose loader
+# reads the pinned params.json and refuses another checkpoint's config.
+mistral5-nano:
+  # Two validated revisions, one branch: E32 was measured on main, the Crucible
+  # loader was measured on fix/parameter-loader-config. The task records the
+  # variant's own revision, so this is the default that gets overridden rather
+  # than a claim that both routes were tested on the same bytes.
+  datasource: custom
+  package: mistralai/NemoChonk-Nano-95B-A7B-Preview
+  version: "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07"  # main, 2026-12-16 (the E32 snapshot); strix-crucible uses 9cd610c3f4de49ebdaed5ca745acee74757713d6
+
+# The E32 recipe is the pin for the whole Spark path: the clone carries the
+# patch bundle, the image tag and both commit pins inside itself, so bumping
+# this digest is bumping the recipe. Renovate tracks the branch head.
+mistral5-nano-e32-recipe:
+  datasource: git-refs
+  package: https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark
+  version: "main"
+  digest: "340d87d68cd44bc9f7c4ee44d89de993028b1b9a"  # 2026-12-18, recipe head (2026-12-20)
+
+# vLLM-omni image the E32 recipe runs, pinned to that recipe's own tag so the
+# container cannot drift out from under the fork.
+mistral5-nano-e32-image:
+  datasource: docker
+  package: vllm/vllm-omni
+  version: "nightly-f6e0087788a977e906200deb77e2605f5a9ca5d1"
+
+# vLLM fork the E32 build compiles inside that image (branch e32).
+mistral5-nano-e32-fork:
+  datasource: custom
+  package: https://github.com/mistral/Mistral5-NemoChonk-Preview
+  version: "e32"
+  digest: "16916ca8d880553d3fa46e40715654c1b6d2f2c3"  # the commit the patches apply to, read out of the recipe (2026-12-20)
+
+# Precompiled wheel that makes the E32 graph runnable (torch2.11/cu132/dev).
+mistral5-nano-e32-wheel:
+  datasource: custom
+  package: https://github.com/vllm/vllm
+  version: "dev"
+  digest: "5443de9e975463966b139b7d0432f074b3f0cfc2"  # same pin as the model card, read out of the recipe (2026-12-20)
+
+# jaedync/crucible-strix-halo, the engine on Strix Halo. Releases are version
+# tags and each publishes a checksums + SHA source block; the task installs the
+# tag it pins and never `latest`, and a bump means re-running the full
+# context/sparse/LoRA matrix rather than just editing this line.
+crucible:
+  datasource: github-releases
+  package: jaedync/crucible-strix-halo
+  version: "v0.50.0"  # 2026-12-19

@@ -15,7 +15,7 @@
   "customManagers": [
     {
       "customType": "jsonata",
-      "description": "versions.yml — one entry per upstream component kwisatz installs",
+      "description": "versions.yml \u2014 one entry per upstream component kwisatz installs",
       "fileFormat": "yaml",
       "managerFilePatterns": [
         "/^versions\\.yml$/"
@@ -78,6 +78,15 @@
       "matchDepNames": [
         "tensorfold-27b-recipe",
         "tensorfold-27b-prebuilt"
+      ]
+    },
+    {
+      "description": "Mistral 5 Nano: a bump is a re-benchmark, not a re-render",
+      "groupName": "mistral5-nano",
+      "matchDepNames": [
+        "mistral5-nano-e32-recipe",
+        "mistral5-nano-e32-image",
+        "crucible"
       ]
     },
     {

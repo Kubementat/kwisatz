@@ -148,6 +148,32 @@ scripts:
     # requires a DGX Spark (GB10) and llama-swap; runs after
     # setup-nvidia-container and setup-llama-swap; ~60 GB free disk
     args: []
+  # Mistral 5 Nano on either box, one unified task.
+  # Exactly one variant is allowed: DGX Spark uses spark-e32 and Strix Halo uses
+  # strix-crucible. Set --variant through args, not env. Both default to
+  # /srv/mistral5-nano.
+  setup-mistral5-nano:
+    enabled: false
+    description: Mistral 5 Nano via llama-swap (--variant spark-e32 | strix-crucible)
+    env:
+      MISTRAL5_NANO_PORT: ''            # empty = the variant's own default (8951
+                                    # for spark-e32, 8790 for strix-crucible)
+      # MISTRAL5_NANO_HEALTH_TIMEOUT: '1200'  # seconds a first load may take; per
+      #                             # variant (1200 spark-e32, 1800 crucible),
+      #                             # and it raises llama-swap's GLOBAL
+      #                             # healthCheckTimeout to match
+      # MISTRAL5_NANO_MODEL_REV: ''    # empty = versions.yml mistral5-nano.version
+      # MISTRAL5_NANO_E32_RECIPE_REF: ''  # empty = versions.yml digest of the
+      #                             # pinned recipe clone
+      # MISTRAL5_NANO_E32_VARIANT: 'E32'    # the recipe's quantisation line
+    # spark-e32 requires a DGX Spark and runs after setup-nvidia-container and
+    # setup-llama-swap; strix-crucible requires a Strix Halo and runs after
+    # setup-strix-halo-tuning (the GPU reserve it reads is owned there) and
+    # setup-llama-swap. ~110 GB free disk for either.
+    args:
+      # - --variant
+      # - spark-e32
+      # - --skip-smoke
   # --- AMD Strix Halo (Ryzen AI MAX+ / gfx1151) ---
   # Tuning first: it writes GRUB + sysctl and is the only script here that
   # does, so the reboot it requires belongs to it. The two model tasks read the
