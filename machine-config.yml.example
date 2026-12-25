@@ -462,6 +462,18 @@ scripts:
       MUSIC_GEN_MODE: server
       MUSIC_GEN_PORT: '9294'
     args: []
+  setup-ace-music-flash:
+    enabled: false
+    description: Install ACE Music V1 Flash natively (loopback API)
+    env:
+      ACE_FLASH_MODE: server
+      ACE_FLASH_PORT: '23765'
+      ACE_FLASH_GPU_VENDOR: auto
+      ACE_FLASH_LM_BACKEND: auto
+      ACE_FLASH_SMOKE_TEST: 'true'
+      # ACE_FLASH_BITS: '4'
+      # ACE_FLASH_PYTHON: /opt/ace-music-flash/src/.venv/bin/python
+    args: []
   setup-fail2ban:
     enabled: false
     description: Configure fail2ban for SSH protection

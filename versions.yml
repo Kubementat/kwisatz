@@ -484,6 +484,55 @@ ace-step:
   package: ACE-Step/ACE-Step-1.5
   version: "v0.1.8"
 
+ace-music-flash:
+  datasource: github-tags
+  package: ACE-Music/ACE-Music-V1-Flash
+  version: "v0.4.1"
+
+ace-music-flash-uv:
+  datasource: custom
+  package: astral-sh/uv
+  version: "0.13.12"
+
+ace-music-flash-python-rocm:
+  datasource: custom
+  package: python
+  version: "3.14"
+
+ace-music-flash-python-cuda:
+  datasource: custom
+  package: python
+  version: "3.13"
+
+# ARM64 has no prebuilt acemusic binary in v0.4.1; build the pinned source with
+# this minimum Rust toolchain. The AMD wheel pins match the v0.4.1 Python 3.14
+# environment and are used only by setup-ace-music-flash.sh.
+ace-music-flash-rust:
+  datasource: github-releases
+  package: rust-lang/rust
+  version: "1.89.0"
+
+ace-music-flash-torch-rocm:
+  datasource: custom
+  package: torch
+  version: "2.14.0+rocm7.14"
+
+ace-music-flash-torchvision-rocm:
+  datasource: custom
+  package: torchvision
+  version: "0.29.0+rocm7.14"
+
+ace-music-flash-torchaudio-rocm:
+  datasource: custom
+  package: torchaudio
+  version: "2.11.1+rocm7.14"
+
+ace-music-flash-vllm-rocm:
+  # Opt-in AMD vLLM build; nanovllm is the default and does not install it.
+  datasource: custom
+  package: https://wheels.vllm.ai/rocm/f8b29fab414884206460fe63b983ca34fc6e3e9b/rocm100/
+  version: "0.34.0rc1.dev1108+gf8b29fab4.rocm100"
+
 orca:
   # was the floating "latest" until versions.yml
   datasource: github-releases
