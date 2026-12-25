@@ -1,0 +1,32 @@
+[Unit]
+Description=ACE Music V1 Flash song generation API
+Documentation=https://github.com/ACE-Music/ACE-Music-V1-Flash
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${ACE_FLASH_USER}
+SupplementaryGroups=render video
+WorkingDirectory=${ACE_FLASH_SRC}
+Environment=HOME=${ACE_FLASH_HOME}/home
+Environment=XDG_CONFIG_HOME=${ACE_FLASH_HOME}/config
+Environment=XDG_DATA_HOME=${ACE_FLASH_HOME}/data
+EnvironmentFile=${ACE_FLASH_ENV_FILE}
+# The daemon binds 127.0.0.1 itself; never inherit a client host override.
+UnsetEnvironment=ACEMUSIC_HOST
+UnsetEnvironment=ACEMUSIC_ALLOWED_HOSTS
+${ACE_FLASH_LD_PRELOAD_LINE}
+ExecStart=${ACE_FLASH_BIN} serve ${ACE_FLASH_SERVE_ARGS}
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=${ACE_FLASH_START_TIMEOUT}
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ace-music-flash
+
+[Install]
+WantedBy=multi-user.target
